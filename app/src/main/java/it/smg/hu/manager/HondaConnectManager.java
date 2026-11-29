@@ -12,6 +12,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.RemoteException;
+import android.os.SystemClock;
 import android.widget.Toast;
 
 import com.fujitsu_ten.displayaudio.android.content.CustomContext;
@@ -48,6 +49,7 @@ import it.smg.hu.config.Settings;
 import it.smg.hu.projection.InputDevice;
 import it.smg.hu.projection.MediaStatusEvent;
 import it.smg.hu.ui.PlayerActivity;
+import it.smg.hu.ui.settings.KeymapFragment;
 import it.smg.libs.aasdk.messenger.ChannelId;
 import it.smg.libs.aasdk.projection.ISensor;
 import it.smg.libs.common.Log;
@@ -82,6 +84,13 @@ public class HondaConnectManager {
     private static final String TAG = "HondaConnectManager";
 
     private static final long HEARTBEAT_INTERVAL_MS = 4000;
+    private static final int MODEMGR_ADDR_VOICETAG = 133;
+    private static final int MODEMGR_ADDR_SIRI = 136;
+    private static final long TALK_SUPPRESSION_WINDOW_MS = 5000L;
+    private static final long VOICE_SESSION_TIMEOUT_MS = 15000L;
+    private static final String ACTION_HONDA_STRG_KEY_EVENT = "com.fujitsu_ten.android.content.extra.STRG_KEY_EVENT";
+    private static final String EXTRA_HONDA_STRG_KEY_EVENT = "strg_key_event";
+    private static final int EXTRA_HONDA_STRG_KEY_VOICE_CANCEL = 4;
 
     private static HondaConnectManager instance_;
 
@@ -104,7 +113,7 @@ public class HondaConnectManager {
     private IModeMgrServiceSWSmartPhoneCallBack modeMgrServiceSWSmartPhoneCallBack_;
     private IModeMgrInspectionCallBack modeMgrInspectionCallBack_;
 
-    private boolean micVrStarted_;
+    private volatile boolean micVrStarted_;
 
     // Bluetooth
     private BluetoothVr bluetoothVR_;
@@ -114,20 +123,31 @@ public class HondaConnectManager {
     private final Context context_;
     private final Settings settings_;
 
-    private boolean restoreActivity_;
-    private boolean isRunning_;
-    private boolean hasAudioFocus_;
-    private boolean hasAudioFocusForMic_;
+    private volatile boolean restoreActivity_;
+    private volatile boolean isRunning_;
+    private volatile boolean isSessionActive_;
+    private volatile boolean hasAudioFocus_;
+    private volatile boolean hasAudioFocusForMic_;
+    private volatile boolean isOnNativeAudioSource_;
+    private volatile boolean voiceSessionActive_;
+    private volatile boolean speechAudioActive_;
+    private volatile boolean wasOnNativeAudioBeforeVoice_;
+    private volatile boolean restoreAfterVoiceTag_;
+    private volatile long lastTalkKeyTimeMs_;
+    private volatile long lastBackgroundTimeMs_;
+    private volatile long lastReclaimTimeMs_;
     private boolean wasMediaPlayingBeforeSourceSwitch_;
     private Runnable audioSourceSwitchRunnable_;
+    private Runnable voiceSessionCleanupRunnable_;
+    private Runnable deferredMicReleaseRunnable_;
     private ProcessControl pControl_;
     private CountDownLatch waitCondOn_;
     private CountDownLatch waitCondOff_;
 
     private ScheduledExecutorService heartbeatExecutor_;
     private ScheduledFuture<?> heartbeatFuture_;
-    private int currentModeState_;
-    private int currentIdx_;
+    private volatile int currentModeState_;
+    private volatile int currentIdx_;
 
     private final Handler mainHandler_;
     private ISensor.Listener dayNightListener_;
@@ -149,6 +169,15 @@ public class HondaConnectManager {
         hasAudioFocusForMic_ = false;
         micVrStarted_ = false;
         isRunning_ = false;
+        isSessionActive_ = false;
+        isOnNativeAudioSource_ = false;
+        voiceSessionActive_ = false;
+        speechAudioActive_ = false;
+        wasOnNativeAudioBeforeVoice_ = false;
+        restoreAfterVoiceTag_ = false;
+        lastTalkKeyTimeMs_ = 0L;
+        lastBackgroundTimeMs_ = 0L;
+        lastReclaimTimeMs_ = 0L;
         restoreActivity_ = false;
         mainHandler_ = new Handler(Looper.getMainLooper());
         currentModeState_ = 0;
@@ -264,12 +293,30 @@ public class HondaConnectManager {
     }
 
     public void requestAudioFocus(){
+        if (!micVrStarted_ && !speechAudioActive_) {
+            voiceSessionActive_ = false;
+            hasAudioFocusForMic_ = false;
+            mainHandler_.post(() -> {
+                if (deferredMicReleaseRunnable_ != null) {
+                    mainHandler_.removeCallbacks(deferredMicReleaseRunnable_);
+                    deferredMicReleaseRunnable_ = null;
+                }
+                if (voiceSessionCleanupRunnable_ != null) {
+                    mainHandler_.removeCallbacks(voiceSessionCleanupRunnable_);
+                    voiceSessionCleanupRunnable_ = null;
+                }
+            });
+        }
+
+        int targetIdx = settings_.advanced.modeMgrAudioVideoIdx();
         boolean needsFocus = !hasAudioFocus_;
         if (!needsFocus && modeMgrManager_ != null) {
             try {
                 int onAudioAddr = modeMgrManager_.getModeMgrOnAudioAddr();
-                if (onAudioAddr != settings_.advanced.modeMgrAudioVideoIdx() && onAudioAddr > 0) {
-                    if (Log.isDebug()) Log.d(TAG, "requestAudioFocus: hasAudioFocus_ was true but onAudioAddr=" + onAudioAddr + " != " + settings_.advanced.modeMgrAudioVideoIdx());
+                int onVideoAddr = modeMgrManager_.getModeMgrOnVideoAddr();
+                if ((onAudioAddr != targetIdx && onAudioAddr > 0)
+                        || (onVideoAddr != targetIdx && onVideoAddr > 0)) {
+                    if (Log.isInfo()) Log.i(TAG, "requestAudioFocus: reclaiming " + targetIdx + " (onAudio=" + onAudioAddr + ", onVideo=" + onVideoAddr + ")");
                     needsFocus = true;
                 }
             } catch (Exception ignored) {}
@@ -277,7 +324,8 @@ public class HondaConnectManager {
 
         // If AUTH_TYPE <> preinstall the app has already audio focus
         if (isPreinstall() && modeMgrManager_ != null && needsFocus) {
-            requestFocus(settings_.advanced.modeMgrAudioVideoIdx(), ModeMgrMode.REQUEST_BOTH);
+            isOnNativeAudioSource_ = false;
+            requestFocus(targetIdx, ModeMgrMode.REQUEST_BOTH);
 
             ensureAudioUnmuted();
 
@@ -287,7 +335,7 @@ public class HondaConnectManager {
                     statusBarExManager_.audioSourceStartUp(StatusBarExConst.SOURCE_NAME_BLUETOOTH);
                     StatusBarExManagerData data = new StatusBarExManagerData();
 
-                    if (settings_.advanced.modeMgrAudioVideoIdx() == 197) {
+                    if (targetIdx == 197) {
                         data.mSourceName = StatusBarExConst.SOURCE_NAME_BLUETOOTH;
                     } else {
                         data.mSourceName = StatusBarExConst.SOURCE_NAME_3RD_PARTY_AUTH;
@@ -311,6 +359,10 @@ public class HondaConnectManager {
                 } catch (Exception ignored) {}
             }
         }
+
+        if (restoreAfterVoiceTag_ && isSessionActive_ && !it.smg.hu.ui.PlayerActivity.isActive()) {
+            restorePlayerActivity();
+        }
     }
 
     public void ensureAudioUnmuted() {
@@ -327,6 +379,23 @@ public class HondaConnectManager {
             }
         } catch (Throwable t) {
             Log.w(TAG, "Error ensuring audio unmuted", t);
+        }
+    }
+
+    private void ensureSpeechAudioUnmuted() {
+        try {
+            AudioManager am = (AudioManager) context_.getSystemService(Context.AUDIO_SERVICE);
+            if (am != null) {
+                int stream = AudioStreamType.ADA_INTERRUPT_NAVI;
+                am.setStreamMute(stream, false);
+                int vol = am.getStreamVolume(stream);
+                int max = am.getStreamMaxVolume(stream);
+                if (vol <= 0 && max > 0) {
+                    am.setStreamVolume(stream, max, 0);
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Error ensuring speech audio unmuted", t);
         }
     }
 
@@ -369,13 +438,10 @@ public class HondaConnectManager {
             int image_param = mode & ModeMgrMode.NOTIFY_VIDEO;
             if (Log.isDebug()) Log.d(TAG, "requestFocus sound_param= " + sound_param + ", image_param= " + image_param);
 
-            if (idx == settings_.advanced.modeMgrAudioVideoIdx()) {
-                if (Log.isDebug()) Log.d(TAG, "requestFocus sendModeMgrOnReq idx= " + idx + ", mode= " + mode);
-                ret = modeMgrManager_.sendModeMgrOnReq(idx, mode);
-            } else {
-                if (Log.isDebug()) Log.d(TAG, "requestFocus sendModeMgrOnReqForceVideo idx= " + idx + ", mode= " + mode);
-                ret = modeMgrManager_.sendModeMgrOnReqForceVideo(idx, mode);
-            }
+            // Always use sendModeMgrOnReqForceVideo: sendModeMgrOnReq leaves video on previous
+            // address (e.g. 214/96) and triggers ModeMdl retry-timer failures on Honda Connect.
+            if (Log.isInfo()) Log.i(TAG, "requestFocus sendModeMgrOnReqForceVideo idx=" + idx + ", mode=" + mode);
+            ret = modeMgrManager_.sendModeMgrOnReqForceVideo(idx, mode);
             if (Log.isDebug()) Log.d(TAG, "requestFocus result= " + ret);
 
             // Only wait synchronously when invoked from a background thread.
@@ -461,39 +527,46 @@ public class HondaConnectManager {
     // Used in onResume
     public void initAudioBinding(){
         if (Log.isDebug()) Log.d(TAG, "initAudioBinding -> app with auth " + authType());
+        isSessionActive_ = true;
+        isRunning_ = true;
+        restoreAfterVoiceTag_ = false;
+
         // if app has THIRD_PARTY auth will have exclusive audio focus, only bind wheel service
         if (isPreinstall()){
             if (Log.isDebug()) Log.d(TAG, "initAudioBinding -> app auth = preinstall -> register ModeMgr and SW callback");
 
-            isRunning_ = true;
-
             int targetAudioAddr = settings_.advanced.modeMgrAudioVideoIdx();
 
-            // Check if car is already on target audio address (197)
-            boolean alreadyOnTarget = false;
+            // Check if car is already on BOTH target audio AND target video address (197/197)
+            boolean alreadyOnAudio = false;
+            boolean alreadyOnVideo = false;
             if (stateMgrManager_ != null) {
                 try {
                     StateMgrInfo state = stateMgrManager_.getAllState();
-                    if (state != null && state.audioAddress == targetAudioAddr) {
-                        alreadyOnTarget = true;
+                    if (state != null) {
+                        alreadyOnAudio = (state.audioAddress == targetAudioAddr);
+                        alreadyOnVideo = (state.videoAddress == targetAudioAddr);
                     }
                 } catch (Exception ignored) {}
             }
-            if (!alreadyOnTarget && modeMgrManager_ != null) {
+            if ((!alreadyOnAudio || !alreadyOnVideo) && modeMgrManager_ != null) {
                 try {
-                    int onAudio = modeMgrManager_.getModeMgrOnAudioAddr();
-                    if (onAudio == targetAudioAddr) {
-                        alreadyOnTarget = true;
+                    if (!alreadyOnAudio) {
+                        alreadyOnAudio = (modeMgrManager_.getModeMgrOnAudioAddr() == targetAudioAddr);
+                    }
+                    if (!alreadyOnVideo) {
+                        alreadyOnVideo = (modeMgrManager_.getModeMgrOnVideoAddr() == targetAudioAddr);
                     }
                 } catch (Exception ignored) {}
             }
 
-            hasAudioFocus_ = true;
-            currentIdx_ = targetAudioAddr;
-            currentModeState_ = ModeMgrMode.NOTIFY_BOTH;
+            isOnNativeAudioSource_ = false;
 
-            if (alreadyOnTarget && modeMgrManager_ != null) {
-                if (Log.isDebug()) Log.d(TAG, "initAudioBinding: already on " + targetAudioAddr + ", confirming directly");
+            if (alreadyOnAudio && alreadyOnVideo && modeMgrManager_ != null) {
+                if (Log.isInfo()) Log.i(TAG, "initAudioBinding: already on " + targetAudioAddr + "/" + targetAudioAddr + ", confirming directly");
+                hasAudioFocus_ = true;
+                currentIdx_ = targetAudioAddr;
+                currentModeState_ = ModeMgrMode.NOTIFY_BOTH;
                 try {
                     modeMgrManager_.sendModeMgrOnCnf(targetAudioAddr, ModeMgrMode.CONFIRM_BOTH);
                     modeMgrManager_.sendModeMgrCompDisp(targetAudioAddr, 1);
@@ -502,7 +575,9 @@ public class HondaConnectManager {
                 }
                 startHeartbeat();
             } else {
-                // Request focus asynchronously to never block main thread
+                // Force both audio and video to 197 cleanly (non-blocking on main thread)
+                if (Log.isInfo()) Log.i(TAG, "initAudioBinding: requesting " + targetAudioAddr + " (alreadyOnAudio=" + alreadyOnAudio + ", alreadyOnVideo=" + alreadyOnVideo + ")");
+                hasAudioFocus_ = true;
                 requestFocus(targetAudioAddr, ModeMgrMode.REQUEST_BOTH);
             }
 
@@ -512,7 +587,7 @@ public class HondaConnectManager {
                 try {
                     statusBarExManager_.audioSourceStartUp(StatusBarExConst.SOURCE_NAME_BLUETOOTH);
                     StatusBarExManagerData data = new StatusBarExManagerData();
-                    if (settings_.advanced.modeMgrAudioVideoIdx() == 197) {
+                    if (targetAudioAddr == 197) {
                         data.mSourceName = StatusBarExConst.SOURCE_NAME_BLUETOOTH;
                     } else {
                         data.mSourceName = StatusBarExConst.SOURCE_NAME_3RD_PARTY_AUTH;
@@ -547,6 +622,7 @@ public class HondaConnectManager {
     public void sendToBackground(){
         if (Log.isDebug()) Log.d(TAG, "sendToBackground -> app with auth " + authType() + " unregister SW callback");
         isRunning_ = false;
+        lastBackgroundTimeMs_ = SystemClock.elapsedRealtime();
         unregisterSteeringMenuCallback();
         unregisterModeMgrSWCallbacks();
         notifySteeringMenuDispMode(0);
@@ -555,12 +631,32 @@ public class HondaConnectManager {
     public void endAudioBinding(){
         if (Log.isDebug()) Log.d(TAG, "endAudioBinding -> app with auth " + authType());
 
+        isSessionActive_ = false;
+        isRunning_ = false;
+        voiceSessionActive_ = false;
+        speechAudioActive_ = false;
+        restoreAfterVoiceTag_ = false;
+        restoreActivity_ = false;
+        mainHandler_.post(() -> {
+            if (audioSourceSwitchRunnable_ != null) {
+                mainHandler_.removeCallbacks(audioSourceSwitchRunnable_);
+                audioSourceSwitchRunnable_ = null;
+            }
+            if (voiceSessionCleanupRunnable_ != null) {
+                mainHandler_.removeCallbacks(voiceSessionCleanupRunnable_);
+                voiceSessionCleanupRunnable_ = null;
+            }
+            if (deferredMicReleaseRunnable_ != null) {
+                mainHandler_.removeCallbacks(deferredMicReleaseRunnable_);
+                deferredMicReleaseRunnable_ = null;
+            }
+        });
+
         stopMicSession();
 
         if (isPreinstall()){
             if (Log.isDebug()) Log.d(TAG, "endAudioBinding -> auth PREINSTALL -> release audio and unregister modemgr callback");
 
-            isRunning_ = false;
             int ret;
 
             if ( currentIdx_ != 255 ) {
@@ -690,8 +786,276 @@ public class HondaConnectManager {
         }
     }
 
+    private boolean isTalkWindowActive() {
+        long t = lastTalkKeyTimeMs_;
+        return t > 0L && (SystemClock.elapsedRealtime() - t) < TALK_SUPPRESSION_WINDOW_MS;
+    }
+
+    public boolean isVoiceOrTalkSuppressionActive() {
+        return voiceSessionActive_ || micVrStarted_ || speechAudioActive_
+                || restoreAfterVoiceTag_ || isTalkWindowActive();
+    }
+
+    private boolean isVoiceFocusProtected() {
+        return voiceSessionActive_ || micVrStarted_ || speechAudioActive_ || isTalkWindowActive();
+    }
+
+    public void onTalkKeyPressed() {
+        long now = SystemClock.elapsedRealtime();
+        if (lastTalkKeyTimeMs_ > 0L && (now - lastTalkKeyTimeMs_) < 300L) {
+            return;
+        }
+        lastTalkKeyTimeMs_ = now;
+
+        if (!voiceSessionActive_) {
+            wasOnNativeAudioBeforeVoice_ = isOnNativeAudioSource_;
+        }
+        voiceSessionActive_ = true;
+        final boolean shouldRestore = isSessionActive_ && (isRunning_ || PlayerActivity.isActive());
+        if (shouldRestore) {
+            restoreAfterVoiceTag_ = true;
+        }
+
+        if (Log.isInfo()) {
+            Log.i(TAG, "onTalkKeyPressed: wasOnNative=" + wasOnNativeAudioBeforeVoice_
+                    + ", shouldRestore=" + shouldRestore
+                    + ", hasAudioFocus=" + hasAudioFocus_);
+        }
+
+        mainHandler_.post(() -> {
+            if (audioSourceSwitchRunnable_ != null) {
+                mainHandler_.removeCallbacks(audioSourceSwitchRunnable_);
+                audioSourceSwitchRunnable_ = null;
+            }
+            if (deferredMicReleaseRunnable_ != null) {
+                mainHandler_.removeCallbacks(deferredMicReleaseRunnable_);
+                deferredMicReleaseRunnable_ = null;
+            }
+            scheduleVoiceSessionTimeout(VOICE_SESSION_TIMEOUT_MS);
+
+            if (shouldRestore) {
+                // Cancel native Honda VoiceTag if ModeMgrService launched it on TALK press
+                long[] cancelDelays = {150L, 500L};
+                for (long delay : cancelDelays) {
+                    mainHandler_.postDelayed(() -> {
+                        if (isSessionActive_ && isVoiceOrTalkSuppressionActive()) {
+                            sendHondaVoiceCancelBroadcast();
+                        }
+                    }, delay);
+                }
+
+                // Bring PlayerActivity back to front: VoiceTagMainActivity.onPause() immediately
+                // calls applicationFinish(), aborting native VoiceTag before it hijacks audio/screen.
+                long[] restoreDelays = {250L, 750L, 1400L};
+                for (long delay : restoreDelays) {
+                    mainHandler_.postDelayed(() -> {
+                        if (!isSessionActive_ || !restoreAfterVoiceTag_) {
+                            return;
+                        }
+                        if (!PlayerActivity.isActive()) {
+                            if (Log.isInfo()) Log.i(TAG, "Restoring PlayerActivity over native VoiceTag");
+                            restorePlayerActivity();
+                        }
+                        reclaimAAFocusOnMainThread();
+                    }, delay);
+                }
+            }
+        });
+    }
+
+    private void sendHondaVoiceCancelBroadcast() {
+        try {
+            Intent cancelIntent = new Intent(ACTION_HONDA_STRG_KEY_EVENT);
+            cancelIntent.putExtra(EXTRA_HONDA_STRG_KEY_EVENT, EXTRA_HONDA_STRG_KEY_VOICE_CANCEL);
+            context_.sendBroadcast(cancelIntent);
+        } catch (Throwable t) {
+            if (Log.isDebug()) Log.d(TAG, "sendHondaVoiceCancelBroadcast ignored: " + t.getMessage());
+        }
+    }
+
+    public void onSpeechAudioStart() {
+        final boolean inVoiceSession = voiceSessionActive_ || micVrStarted_
+                || hasAudioFocusForMic_ || isTalkWindowActive();
+        speechAudioActive_ = true;
+        if (inVoiceSession) {
+            voiceSessionActive_ = true;
+        }
+        if (Log.isInfo()) {
+            Log.i(TAG, "onSpeechAudioStart: inVoiceSession=" + inVoiceSession
+                    + ", hasAudioFocus=" + hasAudioFocus_
+                    + ", hasAudioFocusForMic=" + hasAudioFocusForMic_
+                    + ", wasOnNative=" + wasOnNativeAudioBeforeVoice_);
+        }
+
+        mainHandler_.post(() -> {
+            ensureSpeechAudioUnmuted();
+            if (!inVoiceSession) {
+                // Passive navigation guidance over FM/AM/CD: let ADA_INTERRUPT_NAVI mix natively
+                return;
+            }
+
+            if (deferredMicReleaseRunnable_ != null) {
+                mainHandler_.removeCallbacks(deferredMicReleaseRunnable_);
+                deferredMicReleaseRunnable_ = null;
+            }
+            if (voiceSessionCleanupRunnable_ != null) {
+                mainHandler_.removeCallbacks(voiceSessionCleanupRunnable_);
+                voiceSessionCleanupRunnable_ = null;
+            }
+            if (audioSourceSwitchRunnable_ != null) {
+                mainHandler_.removeCallbacks(audioSourceSwitchRunnable_);
+                audioSourceSwitchRunnable_ = null;
+            }
+
+            if (isPreinstall() && modeMgrManager_ != null) {
+                int targetIdx = settings_.advanced.modeMgrAudioVideoIdx();
+                boolean needFocus = !hasAudioFocus_;
+                if (!needFocus) {
+                    try {
+                        int onAudio = modeMgrManager_.getModeMgrOnAudioAddr();
+                        if (onAudio > 0 && onAudio != targetIdx) {
+                            needFocus = true;
+                        }
+                    } catch (Exception ignored) {}
+                }
+                if (needFocus) {
+                    if (Log.isInfo()) Log.i(TAG, "onSpeechAudioStart: reclaiming " + targetIdx + " for assistant reply");
+                    requestFocus(targetIdx, ModeMgrMode.REQUEST_BOTH);
+                    hasAudioFocus_ = true;
+                }
+            }
+            ensureAudioUnmuted();
+            ensureSpeechAudioUnmuted();
+        });
+    }
+
+    public void onSpeechAudioStop() {
+        speechAudioActive_ = false;
+        if (Log.isInfo()) {
+            Log.i(TAG, "onSpeechAudioStop: micVrStarted=" + micVrStarted_
+                    + ", hasAudioFocusForMic=" + hasAudioFocusForMic_
+                    + ", voiceSessionActive=" + voiceSessionActive_
+                    + ", restoreAfterVoiceTag=" + restoreAfterVoiceTag_);
+        }
+
+        if (isPreinstall() && hasAudioFocusForMic_ && !micVrStarted_) {
+            scheduleDeferredMicRelease(600L);
+        } else if (voiceSessionActive_ || restoreAfterVoiceTag_) {
+            scheduleVoiceSessionTimeout(1500L);
+            if (restoreAfterVoiceTag_ && isSessionActive_ && !PlayerActivity.isActive()) {
+                restorePlayerActivity();
+            }
+        }
+    }
+
+    private void restorePlayerActivity() {
+        mainHandler_.post(() -> {
+            if (!isSessionActive_ || PlayerActivity.isActive()) {
+                return;
+            }
+            try {
+                Intent i = new Intent(context_, PlayerActivity.class);
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                        | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                        | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                context_.startActivity(i);
+            } catch (Throwable t) {
+                Log.w(TAG, "Error restoring PlayerActivity", t);
+            }
+        });
+    }
+
+    private void reclaimAAFocusOnMainThread() {
+        mainHandler_.post(() -> {
+            if (!isPreinstall() || modeMgrManager_ == null || !isSessionActive_) {
+                return;
+            }
+            int targetIdx = settings_.advanced.modeMgrAudioVideoIdx();
+            int onAudio = -1;
+            int onVideo = -1;
+            try {
+                onAudio = modeMgrManager_.getModeMgrOnAudioAddr();
+                onVideo = modeMgrManager_.getModeMgrOnVideoAddr();
+            } catch (Exception ignored) {}
+
+            if (hasAudioFocus_ && onAudio == targetIdx && onVideo == targetIdx) {
+                ensureAudioUnmuted();
+                ensureSpeechAudioUnmuted();
+                return;
+            }
+
+            long now = SystemClock.elapsedRealtime();
+            if (lastReclaimTimeMs_ > 0L && (now - lastReclaimTimeMs_) < 400L) {
+                return;
+            }
+            lastReclaimTimeMs_ = now;
+
+            if (Log.isInfo()) {
+                Log.i(TAG, "reclaimAAFocusOnMainThread: reclaiming " + targetIdx
+                        + " (onAudio=" + onAudio + ", onVideo=" + onVideo + ", hasAudioFocus=" + hasAudioFocus_ + ")");
+            }
+            isOnNativeAudioSource_ = false;
+            hasAudioFocus_ = true;
+            requestFocus(targetIdx, ModeMgrMode.REQUEST_BOTH);
+            ensureAudioUnmuted();
+            ensureSpeechAudioUnmuted();
+            if (settings_.advanced.hondaImidEnabled()) {
+                try {
+                    modeMgrManager_.setImidConnectStatus(0);
+                } catch (Exception ignored) {}
+            }
+        });
+    }
+
+    private void scheduleDeferredMicRelease(final long delayMs) {
+        mainHandler_.post(() -> {
+            if (deferredMicReleaseRunnable_ != null) {
+                mainHandler_.removeCallbacks(deferredMicReleaseRunnable_);
+                deferredMicReleaseRunnable_ = null;
+            }
+            deferredMicReleaseRunnable_ = () -> {
+                deferredMicReleaseRunnable_ = null;
+                if (isPreinstall() && hasAudioFocusForMic_ && !micVrStarted_ && !speechAudioActive_) {
+                    if (Log.isInfo()) Log.i(TAG, "Deferred mic release: returning audio to native source");
+                    hasAudioFocusForMic_ = false;
+                    voiceSessionActive_ = false;
+                    restoreAfterVoiceTag_ = false;
+                    lastTalkKeyTimeMs_ = 0L;
+                    releaseFocus(settings_.advanced.modeMgrAudioVideoIdx(), ModeMgrMode.REQUEST_AUDIO);
+                    requestFocus(settings_.advanced.modeMgrVideoIdx(), ModeMgrMode.REQUEST_VIDEO);
+                }
+            };
+            mainHandler_.postDelayed(deferredMicReleaseRunnable_, delayMs);
+        });
+    }
+
+    private void scheduleVoiceSessionTimeout(final long delayMs) {
+        mainHandler_.post(() -> {
+            if (voiceSessionCleanupRunnable_ != null) {
+                mainHandler_.removeCallbacks(voiceSessionCleanupRunnable_);
+                voiceSessionCleanupRunnable_ = null;
+            }
+            voiceSessionCleanupRunnable_ = () -> {
+                voiceSessionCleanupRunnable_ = null;
+                if (!micVrStarted_ && !speechAudioActive_) {
+                    if (Log.isInfo()) Log.i(TAG, "Voice session cleanup: clearing protection flags");
+                    voiceSessionActive_ = false;
+                    if (restoreAfterVoiceTag_ && isSessionActive_ && !PlayerActivity.isActive()) {
+                        restorePlayerActivity();
+                    }
+                    restoreAfterVoiceTag_ = false;
+                }
+            };
+            mainHandler_.postDelayed(voiceSessionCleanupRunnable_, delayMs);
+        });
+    }
+
     public void startMicSession() {
-        if (Log.isDebug()) Log.d(TAG, "starting MicSession -> hasAudioFocus= " + hasAudioFocus_);
+        if (Log.isInfo()) {
+            Log.i(TAG, "startMicSession -> hasAudioFocus=" + hasAudioFocus_
+                    + ", isOnNative=" + isOnNativeAudioSource_
+                    + ", voiceSessionActive=" + voiceSessionActive_);
+        }
         if (!settings_.advanced.hondaMicVrEnabled()){
             if (Log.isDebug()) Log.d(TAG, "mic disabled");
             return;
@@ -702,13 +1066,48 @@ public class HondaConnectManager {
             return;
         }
 
+        if (!voiceSessionActive_) {
+            wasOnNativeAudioBeforeVoice_ = isOnNativeAudioSource_;
+        }
+        voiceSessionActive_ = true;
+
+        mainHandler_.post(() -> {
+            if (audioSourceSwitchRunnable_ != null) {
+                mainHandler_.removeCallbacks(audioSourceSwitchRunnable_);
+                audioSourceSwitchRunnable_ = null;
+            }
+            if (deferredMicReleaseRunnable_ != null) {
+                mainHandler_.removeCallbacks(deferredMicReleaseRunnable_);
+                deferredMicReleaseRunnable_ = null;
+            }
+            scheduleVoiceSessionTimeout(VOICE_SESSION_TIMEOUT_MS);
+        });
+
+        int targetIdx = settings_.advanced.modeMgrAudioVideoIdx();
+        boolean needFocus = !hasAudioFocus_;
+        if (!needFocus && modeMgrManager_ != null) {
+            try {
+                int onAudio = modeMgrManager_.getModeMgrOnAudioAddr();
+                if (onAudio > 0 && onAudio != targetIdx) {
+                    needFocus = true;
+                }
+            } catch (Exception ignored) {}
+        }
+
         int ret = -1;
         if (settings_.advanced.useBtMicVr()) {
             if (bluetoothVR_ != null) {
-                if (isPreinstall() && !hasAudioFocus_) {
-                    if (Log.isDebug()) Log.d(TAG, "startMicSession hasAudioFocus_ false -> request audio focus");
-                    requestFocus(settings_.advanced.modeMgrAudioVideoIdx(), ModeMgrMode.REQUEST_BOTH);
-                    hasAudioFocusForMic_ = true;
+                if (isPreinstall()) {
+                    if (needFocus) {
+                        if (Log.isInfo()) Log.i(TAG, "startMicSession (BT) -> requesting focus on " + targetIdx + " (wasOnNative=" + wasOnNativeAudioBeforeVoice_ + ")");
+                        requestFocus(targetIdx, ModeMgrMode.REQUEST_BOTH);
+                        hasAudioFocus_ = true;
+                    }
+                    if (wasOnNativeAudioBeforeVoice_) {
+                        hasAudioFocusForMic_ = true;
+                    }
+                    ensureAudioUnmuted();
+                    ensureSpeechAudioUnmuted();
                 }
 
                 if (Log.isDebug()) Log.d(TAG, "bluetoothVR -> getVoiceControlRights");
@@ -750,10 +1149,17 @@ public class HondaConnectManager {
             }
         } else {
             try {
-                if (isPreinstall() && !hasAudioFocus_) {
-                    if (Log.isDebug()) Log.d(TAG, "startMicSession hasAudioFocus_ false -> request audio focus");
-                    requestFocus(settings_.advanced.modeMgrAudioVideoIdx(), ModeMgrMode.REQUEST_BOTH);
-                    hasAudioFocusForMic_ = true;
+                if (isPreinstall()) {
+                    if (needFocus) {
+                        if (Log.isInfo()) Log.i(TAG, "startMicSession -> requesting focus on " + targetIdx + " (wasOnNative=" + wasOnNativeAudioBeforeVoice_ + ")");
+                        requestFocus(targetIdx, ModeMgrMode.REQUEST_BOTH);
+                        hasAudioFocus_ = true;
+                    }
+                    if (wasOnNativeAudioBeforeVoice_) {
+                        hasAudioFocusForMic_ = true;
+                    }
+                    ensureAudioUnmuted();
+                    ensureSpeechAudioUnmuted();
                 }
 
                 ret = EcNcServiceNative.startVR(true, true);
@@ -774,7 +1180,12 @@ public class HondaConnectManager {
     }
 
     public void stopMicSession() {
-        if (Log.isDebug()) Log.d(TAG, "stopping MicSession -> hasAudioFocus= " + hasAudioFocus_);
+        if (Log.isInfo()) {
+            Log.i(TAG, "stopMicSession -> micVrStarted=" + micVrStarted_
+                    + ", hasAudioFocus=" + hasAudioFocus_
+                    + ", hasAudioFocusForMic=" + hasAudioFocusForMic_
+                    + ", isSessionActive=" + isSessionActive_);
+        }
         if (!settings_.advanced.hondaMicVrEnabled()){
             if (Log.isDebug()) Log.d(TAG, "mic disabled");
             return;
@@ -797,44 +1208,48 @@ public class HondaConnectManager {
                     if (Log.isDebug()) Log.d(TAG, "stopMicSession -> releaseVoiceControlRights ret = " + ret);
                     btVoiceControlRights_ = false;
                 }
-
-                if (isPreinstall() && hasAudioFocusForMic_ ) {
-                    if (Log.isDebug()) Log.d(TAG, "stopMicSession hasAudioFocusForMic_ true -> release audio focus");
-                    releaseFocus(settings_.advanced.modeMgrAudioVideoIdx(), ModeMgrMode.REQUEST_AUDIO);
-                    requestFocus(settings_.advanced.modeMgrVideoIdx(), ModeMgrMode.REQUEST_VIDEO);
-                }
-
-                hasAudioFocusForMic_ = false;
-
             } else {
                 if (Log.isWarn()) Log.w(TAG, "stopMicSession bluetoothVR_ null");
             }
         } else {
-            try {
-                ret = EcNcServiceNative.endVr(true);
-                if (Log.isDebug()) {
-                    Log.d(TAG, "ecNcServiceIface_ endVr ret= " + ret);
-                    printToast("ecNcServiceIface_ endVr ret= " + ret);
-                }
+            if (micVrStarted_) {
+                try {
+                    ret = EcNcServiceNative.endVr(true);
+                    if (Log.isDebug()) {
+                        Log.d(TAG, "ecNcServiceIface_ endVr ret= " + ret);
+                        printToast("ecNcServiceIface_ endVr ret= " + ret);
+                    }
 
-                ret = EcNcServiceNative.driverClose();
-                if (Log.isDebug()) {
-                    Log.d(TAG, "ecNcServiceIface_ driverClose ret= " + ret);
-                    printToast("ecNcServiceIface_ driverClose ret= " + ret);
-                }
+                    ret = EcNcServiceNative.driverClose();
+                    if (Log.isDebug()) {
+                        Log.d(TAG, "ecNcServiceIface_ driverClose ret= " + ret);
+                        printToast("ecNcServiceIface_ driverClose ret= " + ret);
+                    }
 
-            } catch (Exception e) {
-                Log.e(TAG, "startVR exception", e);
-                micVrStarted_ = false;
+                } catch (Exception e) {
+                    Log.e(TAG, "stopVR exception", e);
+                }
             }
+            micVrStarted_ = false;
+        }
 
-            if (isPreinstall() && hasAudioFocusForMic_) {
-                if (Log.isDebug()) Log.d(TAG, "stopMicSession hasAudioFocusForMic_ true -> release audio focus");
+        if (isPreinstall() && hasAudioFocusForMic_) {
+            if (!isSessionActive_) {
+                if (Log.isInfo()) Log.i(TAG, "stopMicSession -> session ending, releasing mic audio focus immediately");
+                hasAudioFocusForMic_ = false;
+                lastTalkKeyTimeMs_ = 0L;
                 releaseFocus(settings_.advanced.modeMgrAudioVideoIdx(), ModeMgrMode.REQUEST_AUDIO);
                 requestFocus(settings_.advanced.modeMgrVideoIdx(), ModeMgrMode.REQUEST_VIDEO);
+            } else {
+                // Defer releasing 197 back to native source so the assistant's SpeechAudio reply
+                // can play uninterrupted on 197 (onSpeechAudioStart cancels this timer, and
+                // onSpeechAudioStop releases back to native source after the reply finishes).
+                if (Log.isInfo()) Log.i(TAG, "stopMicSession -> deferring return to native audio for assistant reply");
+                scheduleDeferredMicRelease(4000L);
             }
-            hasAudioFocusForMic_ = false;
-            micVrStarted_ = false;
+        } else if (voiceSessionActive_) {
+            // User was already on AA (197): keep 197 active for assistant reply and media resume.
+            scheduleVoiceSessionTimeout(8000L);
         }
     }
 
@@ -912,10 +1327,12 @@ public class HondaConnectManager {
             try {
                 StateMgrInfo initialInfo = stateMgrManager_.getAllState();
                 if (initialInfo != null && initialInfo.audioAddress > 0) {
-                    if (Log.isDebug()) Log.d(TAG, "registerStateMgrCallback initial audioAddress: " + initialInfo.audioAddress);
-                    if (initialInfo.audioAddress == settings_.advanced.modeMgrAudioVideoIdx()) {
+                    int targetIdx = settings_.advanced.modeMgrAudioVideoIdx();
+                    if (Log.isDebug()) Log.d(TAG, "registerStateMgrCallback initial audioAddress: " + initialInfo.audioAddress + ", videoAddress: " + initialInfo.videoAddress);
+                    if (initialInfo.audioAddress == targetIdx && initialInfo.videoAddress == targetIdx) {
                         hasAudioFocus_ = true;
-                        currentIdx_ = settings_.advanced.modeMgrAudioVideoIdx();
+                        isOnNativeAudioSource_ = false;
+                        currentIdx_ = targetIdx;
                         currentModeState_ = ModeMgrMode.NOTIFY_BOTH;
                         if (modeMgrManager_ != null) {
                             try {
@@ -924,6 +1341,11 @@ public class HondaConnectManager {
                             } catch (Exception ignored) {}
                         }
                         startHeartbeat();
+                    } else if (initialInfo.audioAddress != targetIdx
+                            && initialInfo.audioAddress != MODEMGR_ADDR_VOICETAG
+                            && initialInfo.audioAddress != MODEMGR_ADDR_SIRI
+                            && initialInfo.audioAddress != 255) {
+                        isOnNativeAudioSource_ = true;
                     }
                 }
             } catch (Exception ignored) {}
@@ -1219,6 +1641,25 @@ public class HondaConnectManager {
         public boolean onSteeringSWDown(int keytype) {
             if (Log.isDebug()) Log.d(TAG, "onSteeringSWDown " + keytype);
 
+            int talkKeyCode = settings_.keymap.key(KeymapFragment.KeyMap.TALK.keyName() + "_code");
+            if (talkKeyCode == 0) {
+                talkKeyCode = KeymapFragment.KeyMap.TALK.defaultValue();
+            }
+
+            if (keytype == talkKeyCode && PlayerActivity.isActive() && InputDevice.isReady()) {
+                int talkAction = settings_.keymap.key(KeymapFragment.KeyMap.TALK.keyName());
+                if (talkAction == 0) {
+                    talkAction = Settings.Keymap.KEYMAP_BTN_TALK_DEFAULT_VALUE;
+                }
+                if (Log.isInfo()) Log.i(TAG, "onSteeringSWDown TALK (" + keytype + ") -> direct dispatch action=" + talkAction);
+                if (talkAction == Settings.Keymap.KEYMAP_BTN_TALK_DEFAULT_VALUE) {
+                    onTalkKeyPressed();
+                }
+                if (InputDevice.sendButtonPress(talkAction)) {
+                    return true;
+                }
+            }
+
             Instrumentation instrumentation = new Instrumentation();
             instrumentation.sendKeyDownUpSync(keytype);
 
@@ -1241,7 +1682,11 @@ public class HondaConnectManager {
                 if (Log.isDebug()) Log.d(TAG, "videoAddress=" + info.videoAddress);
                 if (Log.isDebug()) Log.d(TAG, "lastVideoAddress=" + info.lastVideoAddress);
 
-                if (info.videoAddress == 92 && isRunning_) {
+                int targetIdx = settings_.advanced.modeMgrAudioVideoIdx();
+                boolean recentlyForeground = isRunning_ || PlayerActivity.isActive()
+                        || (lastBackgroundTimeMs_ > 0L && (SystemClock.elapsedRealtime() - lastBackgroundTimeMs_) < 2000L);
+
+                if (info.videoAddress == 92 && isSessionActive_ && recentlyForeground) {
                     if (Log.isDebug()) {
                         Log.d(TAG, "activating rear camera -> restore activity after");
                         printToast("videoAddress " + info.videoAddress + " -> activating rear camera");
@@ -1249,7 +1694,7 @@ public class HondaConnectManager {
 
                     restoreActivity_ = true;
 
-                } else if (info.videoAddress == 120 && isRunning_ && restoreActivity_) { // check info.videoResumeCompleted ?
+                } else if (info.videoAddress == 120 && isSessionActive_ && restoreActivity_) { // check info.videoResumeCompleted ?
                     if (Log.isDebug()) {
                         Log.d(TAG, "coming from reverse camera -> restore activity");
                         printToast( "videoAddress " + info.videoAddress + " -> restore activity");
@@ -1260,24 +1705,40 @@ public class HondaConnectManager {
                             Toast.makeText(context_, "restoring PlayerActivity", Toast.LENGTH_SHORT).show();
                         }
 
-                        Intent i = new Intent(context_, PlayerActivity.class);
-                        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
-                        context_.startActivity(i);
+                        restorePlayerActivity();
                     }, 500);
 
                     restoreActivity_ = false;
 
-                } else if (info.videoAddress == 198 && isRunning_){
+                } else if (info.videoAddress == 198 && isSessionActive_ && recentlyForeground){
                     mainHandler_.postDelayed(() -> {
                         if (Log.isDebug()) {
                             Toast.makeText(context_, "restoring PlayerActivity", Toast.LENGTH_SHORT).show();
                         }
 
-                        Intent i = new Intent(context_, PlayerActivity.class);
-                        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
-                        context_.startActivity(i);
+                        restorePlayerActivity();
                     }, 500);
 
+                } else if (info.videoAddress == MODEMGR_ADDR_VOICETAG
+                        && isSessionActive_ && (restoreAfterVoiceTag_ || isVoiceFocusProtected())) {
+                    if (Log.isInfo()) Log.i(TAG, "videoAddress=133 (VoiceTag) during AA voice session -> reclaiming screen/focus");
+                    mainHandler_.postDelayed(() -> {
+                        if (isSessionActive_ && (restoreAfterVoiceTag_ || isVoiceFocusProtected())) {
+                            restorePlayerActivity();
+                            reclaimAAFocusOnMainThread();
+                        }
+                    }, 150);
+
+                } else if (info.lastVideoAddress == MODEMGR_ADDR_VOICETAG
+                        && info.videoAddress != targetIdx
+                        && isSessionActive_ && (restoreAfterVoiceTag_ || isVoiceFocusProtected())) {
+                    if (Log.isInfo()) Log.i(TAG, "Leaving VoiceTag (133) to videoAddress=" + info.videoAddress + " -> restoring PlayerActivity");
+                    mainHandler_.postDelayed(() -> {
+                        if (isSessionActive_ && (restoreAfterVoiceTag_ || isVoiceFocusProtected())) {
+                            restorePlayerActivity();
+                            reclaimAAFocusOnMainThread();
+                        }
+                    }, 100);
                 }
             }
 
@@ -1300,19 +1761,28 @@ public class HondaConnectManager {
         if (audioAddress <= 0) {
             return;
         }
-        if (Log.isDebug()) Log.d(TAG, "handleAudioAddressChanged: " + audioAddress + ", current hasAudioFocus_=" + hasAudioFocus_);
-
-        if (audioSourceSwitchRunnable_ != null) {
-            mainHandler_.removeCallbacks(audioSourceSwitchRunnable_);
-            audioSourceSwitchRunnable_ = null;
+        int targetIdx = settings_.advanced.modeMgrAudioVideoIdx();
+        if (Log.isInfo()) {
+            Log.i(TAG, "handleAudioAddressChanged: addr=" + audioAddress
+                    + ", hasAudioFocus=" + hasAudioFocus_
+                    + ", voiceProtected=" + isVoiceFocusProtected()
+                    + ", wasOnNative=" + wasOnNativeAudioBeforeVoice_);
         }
 
-        if (audioAddress == settings_.advanced.modeMgrAudioVideoIdx()) { // 197 (Bluetooth / Smartphone)
+        mainHandler_.post(() -> {
+            if (audioSourceSwitchRunnable_ != null) {
+                mainHandler_.removeCallbacks(audioSourceSwitchRunnable_);
+                audioSourceSwitchRunnable_ = null;
+            }
+        });
+
+        if (audioAddress == targetIdx) { // 197 (Bluetooth / Smartphone)
+            isOnNativeAudioSource_ = false;
             hasAudioFocus_ = true;
-            currentIdx_ = settings_.advanced.modeMgrAudioVideoIdx();
+            currentIdx_ = targetIdx;
             currentModeState_ = ModeMgrMode.NOTIFY_BOTH;
 
-            if (isRunning_ || it.smg.hu.ui.PlayerActivity.isActive()) {
+            if (isRunning_ || PlayerActivity.isActive()) {
                 registerSteeringMenuCallback();
                 registerModeMgrSWCallbacks();
                 notifySteeringMenuDispMode(1);
@@ -1320,6 +1790,9 @@ public class HondaConnectManager {
 
             startHeartbeat();
             ensureAudioUnmuted();
+            if (isVoiceFocusProtected()) {
+                ensureSpeechAudioUnmuted();
+            }
 
             if (settings_.advanced.hondaImidEnabled() && modeMgrManager_ != null) {
                 try {
@@ -1330,11 +1803,19 @@ public class HondaConnectManager {
                 }
             }
 
+            if (restoreAfterVoiceTag_ && isSessionActive_ && !PlayerActivity.isActive()) {
+                restorePlayerActivity();
+            }
+
             // If media was playing before switching away to native source (or pressing power off), resume playback
-            if (wasMediaPlayingBeforeSourceSwitch_) {
+            // (Skip auto-play during an active voice assistant session.)
+            if (wasMediaPlayingBeforeSourceSwitch_ && !isVoiceFocusProtected()) {
                 wasMediaPlayingBeforeSourceSwitch_ = false;
                 if (Log.isDebug()) Log.d(TAG, "Audio returned to Bluetooth (197), was playing before switch -> resume playback in 800ms");
                 mainHandler_.postDelayed(() -> {
+                    if (isVoiceFocusProtected()) {
+                        return;
+                    }
                     try {
                         InputDevice.sendMediaPlay();
                     } catch (Exception e) {
@@ -1342,16 +1823,56 @@ public class HondaConnectManager {
                     }
                 }, 800);
             }
+        } else if (audioAddress == MODEMGR_ADDR_VOICETAG || audioAddress == MODEMGR_ADDR_SIRI) {
+            // 133 = Honda native VoiceTag, 136 = Siri.
+            // NEVER treat these as a native radio/CD switch, NEVER send MediaPause,
+            // and NEVER overwrite currentIdx_/notifyModeMgrStatus(133) while VoiceTag is active.
+            if (Log.isInfo()) Log.i(TAG, "audioAddress=" + audioAddress + " (VoiceTag/Siri) detected; skipping native-source switch");
+            if (isSessionActive_ && isVoiceFocusProtected()) {
+                mainHandler_.postDelayed(() -> {
+                    if (!isSessionActive_ || !isVoiceFocusProtected()) {
+                        return;
+                    }
+                    if (!PlayerActivity.isActive()) {
+                        restorePlayerActivity();
+                    }
+                    reclaimAAFocusOnMainThread();
+                }, 150);
+            }
         } else {
-            // Audio was switched away from smartphone (e.g. 96=FM, 98=AM, 133=USB, 216=CD, 255=Audio Off)
+            // Audio was switched away from smartphone (e.g. 96=FM, 98=AM, 199=USB, 216=CD/HDMI, 255=Audio Off)
+            if (isSessionActive_ && isVoiceFocusProtected() && audioAddress != 255) {
+                // ModeMgr fell back to previous native source (e.g. FM 96) while AA voice/assistant is active.
+                // Reclaim 197 asynchronously on mainHandler (never blocking Binder thread) and keep AA on screen.
+                if (Log.isInfo()) Log.i(TAG, "Ignoring native audio fallback (" + audioAddress + ") during active voice session -> reclaiming " + targetIdx);
+                mainHandler_.postDelayed(() -> {
+                    if (!isSessionActive_ || !isVoiceFocusProtected()) {
+                        return;
+                    }
+                    reclaimAAFocusOnMainThread();
+                    if (restoreAfterVoiceTag_ && !PlayerActivity.isActive()) {
+                        restorePlayerActivity();
+                    }
+                }, 100);
+                return;
+            }
+
             // Use a 600ms debounce when addr == 255 to ignore brief 90ms Bluetooth reconnect transients
             long delayMs = (audioAddress == 255) ? 600 : 200;
 
-            audioSourceSwitchRunnable_ = () -> {
+            final Runnable switchTask = () -> {
+                audioSourceSwitchRunnable_ = null;
+                if (isVoiceFocusProtected()) {
+                    if (Log.isInfo()) Log.i(TAG, "Skipping delayed native-source switch (" + audioAddress + "): voice session active");
+                    return;
+                }
                 if (hasAudioFocus_ || MediaStatusEvent.isMediaPlaying()) {
                     wasMediaPlayingBeforeSourceSwitch_ = MediaStatusEvent.isMediaPlaying();
                     if (Log.isDebug()) Log.d(TAG, "Audio switched away from AA (addr=" + audioAddress + "), wasPlaying=" + wasMediaPlayingBeforeSourceSwitch_ + ", sending pause to Android Auto");
                     InputDevice.sendMediaPause();
+                }
+                if (audioAddress != 255) {
+                    isOnNativeAudioSource_ = true;
                 }
                 hasAudioFocus_ = false;
                 currentIdx_ = settings_.advanced.modeMgrVideoIdx(); // 133 (Video only)
@@ -1375,7 +1896,14 @@ public class HondaConnectManager {
                     }
                 }
             };
-            mainHandler_.postDelayed(audioSourceSwitchRunnable_, delayMs);
+
+            mainHandler_.post(() -> {
+                if (audioSourceSwitchRunnable_ != null) {
+                    mainHandler_.removeCallbacks(audioSourceSwitchRunnable_);
+                }
+                audioSourceSwitchRunnable_ = switchTask;
+                mainHandler_.postDelayed(switchTask, delayMs);
+            });
         }
     }
 
@@ -1407,8 +1935,11 @@ public class HondaConnectManager {
                 currentModeState_ = modestate;
             }
 
-            hasAudioFocus_ = (currentModeState_ & ModeMgrMode.NOTIFY_AUDIO) != 0;
+            // Channel 133 (modeMgrVideoIdx) is video-only for ODA; never mark 197 audio focus active here.
+            hasAudioFocus_ = false;
             currentIdx_ = idx;
+
+            if (Log.isInfo()) Log.i(TAG, "rcvOnInsCmd idx=" + idx + ", modestate=" + modestate + ", currentModeState=" + currentModeState_);
 
             if (settings_.advanced.hondaImidEnabled() && modeMgrManager_ != null && sound_param != 0) {
                 try {
@@ -1523,6 +2054,8 @@ public class HondaConnectManager {
             hasAudioFocus_ = (currentModeState_ & ModeMgrMode.NOTIFY_AUDIO) != 0;
             currentIdx_ = idx;
 
+            if (Log.isInfo()) Log.i(TAG, "rcvOnInsCmd idx=" + idx + ", modestate=" + modestate + ", hasAudioFocus=" + hasAudioFocus_);
+
             if (settings_.advanced.hondaImidEnabled() && modeMgrManager_ != null && sound_param != 0) {
                 try {
                     modeMgrManager_.setImidConnectStatus(0);
@@ -1541,7 +2074,7 @@ public class HondaConnectManager {
         }
 
         public void rcvOffInsCmd(int modestate) {
-            if (Log.isDebug()) Log.d(TAG, "rcvOffInsCmd modestate = " + modestate);
+            if (Log.isInfo()) Log.i(TAG, "rcvOffInsCmd modestate=" + modestate + ", voiceProtected=" + isVoiceFocusProtected());
 
             int idx = settings_.advanced.modeMgrAudioVideoIdx();
 
@@ -1585,7 +2118,7 @@ public class HondaConnectManager {
         }
 
         public void rcvOnReqCmdFailed(int audioaddr, int videoaddr, int reason) {
-            if (Log.isDebug()) Log.d(TAG, "rcvOnReqCmdFailed audioaddr = " + audioaddr + " , videoaddr = " + videoaddr + " , reason = " + reason);
+            if (Log.isWarn()) Log.w(TAG, "rcvOnReqCmdFailed audioaddr=" + audioaddr + ", videoaddr=" + videoaddr + ", reason=" + reason);
         }
 
         public void rcvVideoPwrCmd(int addr) {

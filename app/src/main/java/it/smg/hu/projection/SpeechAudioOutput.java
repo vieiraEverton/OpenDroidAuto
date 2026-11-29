@@ -19,6 +19,30 @@ public class SpeechAudioOutput extends AudioOutput {
     }
 
     @Override
+    public void start() {
+        if (settings_.advanced.hondaIntegrationEnabled() && hondaConnectManager_ != null) {
+            hondaConnectManager_.onSpeechAudioStart();
+        }
+        super.start();
+    }
+
+    @Override
+    public void suspend() {
+        super.suspend();
+        if (settings_.advanced.hondaIntegrationEnabled() && hondaConnectManager_ != null) {
+            hondaConnectManager_.onSpeechAudioStop();
+        }
+    }
+
+    @Override
+    public void stop() {
+        super.stop();
+        if (settings_.advanced.hondaIntegrationEnabled() && hondaConnectManager_ != null) {
+            hondaConnectManager_.onSpeechAudioStop();
+        }
+    }
+
+    @Override
     public String tag() {
         return TAG;
     }

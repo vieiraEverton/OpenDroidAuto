@@ -9,6 +9,7 @@ import android.content.IntentFilter;
 import android.content.ServiceConnection;
 import android.os.Bundle;
 import android.os.IBinder;
+import android.os.SystemClock;
 import android.view.KeyEvent;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
@@ -42,6 +43,7 @@ public class PlayerActivity extends Activity implements ServiceConnection, Surfa
     private String startMode_;
     private boolean isRunning_ = false;
     private boolean isServiceBound_ = false;
+    private long lastResumeTimeMs_ = 0L;
 
     private static boolean isActive_;
     private static PlayerActivity instance_;
@@ -122,6 +124,7 @@ public class PlayerActivity extends Activity implements ServiceConnection, Surfa
         super.onResume();
         if (Log.isDebug()) Log.d(TAG, "onResume");
         isActive_ = true;
+        lastResumeTimeMs_ = SystemClock.elapsedRealtime();
 
         Intent odaServiceIntent = new Intent(this, ODAService.class);
         startService(odaServiceIntent);
@@ -325,7 +328,17 @@ public class PlayerActivity extends Activity implements ServiceConnection, Surfa
                 finish();
 
             } else if (ODAService.STOP_VIDEO_INDICATION.equalsIgnoreCase(intent.getAction())){
-                moveTaskToBack(true);
+                HondaConnectManager hm = hondaManager();
+                boolean recentlyResumed = (SystemClock.elapsedRealtime() - lastResumeTimeMs_) < 2500L;
+                boolean voiceProtected = (hm != null && hm.isVoiceOrTalkSuppressionActive());
+                if (recentlyResumed || voiceProtected) {
+                    if (Log.isInfo()) Log.i(TAG, "Ignoring STOP_VIDEO_INDICATION during voice/resume (recentlyResumed=" + recentlyResumed + ", voiceProtected=" + voiceProtected + ")");
+                    if (odaService_ != null && isActive_) {
+                        odaService_.gainFocus();
+                    }
+                } else {
+                    moveTaskToBack(true);
+                }
             }
         }
     }

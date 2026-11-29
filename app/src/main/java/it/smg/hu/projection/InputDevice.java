@@ -25,6 +25,31 @@ public class InputDevice extends it.smg.libs.aasdk.projection.InputDevice implem
 
     private static volatile InputDevice sInstance_ = null;
 
+    public static boolean isReady() {
+        return sInstance_ != null;
+    }
+
+    public static boolean sendButtonPress(final int buttonCode) {
+        final InputDevice dev = sInstance_;
+        if (dev != null) {
+            try {
+                if (Log.isInfo()) Log.i(TAG, "sendButtonPress -> sending keycode " + buttonCode);
+                dev.sendButtonEvent(0, buttonCode); // ACTION_DOWN
+                new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                    try {
+                        if (sInstance_ != null) {
+                            sInstance_.sendButtonEvent(1, buttonCode); // ACTION_UP
+                        }
+                    } catch (Exception ignored) {}
+                }, 50);
+                return true;
+            } catch (Exception e) {
+                Log.w(TAG, "Error sending button press " + buttonCode, e);
+            }
+        }
+        return false;
+    }
+
     public static void sendMediaPause() {
         final InputDevice dev = sInstance_;
         if (dev != null) {
@@ -247,6 +272,12 @@ public class InputDevice extends it.smg.libs.aasdk.projection.InputDevice implem
                 if (Log.isDebug()) Log.d(TAG, "SOURCE key mapped to CHANGE_AUDIO_SOURCE -> letting native system handle it");
                 return false;
             } else {
+                if (button == Settings.Keymap.KEYMAP_BTN_TALK_DEFAULT_VALUE
+                        && event.getAction() == KeyEvent.ACTION_DOWN
+                        && Settings.instance().advanced.hondaIntegrationEnabled()
+                        && HondaConnectManager.instance() != null) {
+                    HondaConnectManager.instance().onTalkKeyPressed();
+                }
                 int action = event.getAction(); // 1 - UP, 0 - DOWN
                 sendButtonEvent(action, button);
             }
