@@ -68,6 +68,13 @@
             </intent-filter>
         </receiver>
 
+        <receiver android:name=".widget.AndroidAutoWidget" android:label="@string/widget_aa_label" android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_android_auto"/>
+        </receiver>
+
         <receiver android:name=".widget.ExitWidget" android:label="@string/widget_exit_preview_text" android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>

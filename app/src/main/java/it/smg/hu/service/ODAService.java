@@ -336,6 +336,7 @@ public class ODAService extends Service implements IAndroidAutoEntityEventHandle
             currentMode_ = null;
             shutdownRequested_ = false;
             stopping_.set(false);
+            it.smg.hu.widget.AndroidAutoWidget.updateAll(this, false);
         }
 
     }

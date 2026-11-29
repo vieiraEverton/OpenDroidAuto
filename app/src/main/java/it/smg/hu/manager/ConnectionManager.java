@@ -5,6 +5,8 @@ import android.content.Intent;
 
 import androidx.localbroadcastmanager.content.LocalBroadcastManager;
 
+import it.smg.hu.widget.AndroidAutoWidget;
+
 /** Coordinates USB and Wi-Fi session state for the activities and foreground service. */
 public final class ConnectionManager {
     public static final String ACTION_STATE_CHANGED = "it.smg.hu.CONNECTION_STATE_CHANGED";
@@ -15,11 +17,13 @@ public final class ConnectionManager {
     private static ConnectionManager instance_;
 
     private final ConnectionPolicy policy_ = new ConnectionPolicy();
+    private final Context context_;
     private final LocalBroadcastManager broadcastManager_;
     private String lastMessage_;
 
     private ConnectionManager(Context context) {
-        broadcastManager_ = LocalBroadcastManager.getInstance(context.getApplicationContext());
+        context_ = context.getApplicationContext();
+        broadcastManager_ = LocalBroadcastManager.getInstance(context_);
     }
 
     public static void init(Context context) {
@@ -103,10 +107,14 @@ public final class ConnectionManager {
 
     private void publish(String message) {
         lastMessage_ = message;
+        ConnectionState st = policy_.state();
         Intent intent = new Intent(ACTION_STATE_CHANGED);
-        intent.putExtra(EXTRA_STATE, policy_.state().name());
+        intent.putExtra(EXTRA_STATE, st.name());
         intent.putExtra(EXTRA_MODE, policy_.mode());
         intent.putExtra(EXTRA_MESSAGE, message);
         broadcastManager_.sendBroadcast(intent);
+
+        boolean active = (st == ConnectionState.ACTIVE || st == ConnectionState.CONNECTING);
+        AndroidAutoWidget.updateAll(context_, active);
     }
 }

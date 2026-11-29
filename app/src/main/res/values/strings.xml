@@ -153,6 +153,7 @@
 <!--	<string name="media_metadata_update_message">Media Metadata Update: track %1$s, album: %2$s, artist %3$s, length %4$d</string>-->
 
 	<!-- Widgets -->
+	<string name="widget_aa_label">Android Auto</string>
 	<string name="widget_start_label_no_usb">No USB</string>
 	<string name="widget_start_label">Start</string>
 
