@@ -38,7 +38,8 @@ public class AudioCodec implements IAudioCodec, Runnable {
         sampleSize_ = sampleSize;
         running_ = new AtomicBoolean(false);
 
-        queue_ = new ArrayBlockingQueue<>(32);
+        // 64 buffers absorb Wi-Fi dongle latency jitter without packet drops
+        queue_ = new ArrayBlockingQueue<>(64);
     }
 
     private static int channels2num(int channels){

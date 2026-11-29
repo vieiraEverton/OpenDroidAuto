@@ -271,30 +271,38 @@ public class HondaConnectManager {
 
         // If AUTH_TYPE <> preinstall the app has already audio focus
         if (isPreinstall() && modeMgrManager_ != null && needsFocus) {
-            requestFocus(settings_.advanced.modeMgrAudioVideoIdx(), ModeMgrMode.REQUEST_BOTH);
+            Runnable focusTask = () -> {
+                requestFocus(settings_.advanced.modeMgrAudioVideoIdx(), ModeMgrMode.REQUEST_BOTH);
 
-            if (Log.isDebug()) Log.d(TAG, "requestAudioFocus statusBarExManager_ audioSourceStartUp");
-            statusBarExManager_.audioSourceStartUp(StatusBarExConst.SOURCE_NAME_BLUETOOTH);
-            StatusBarExManagerData data = new StatusBarExManagerData();
+                if (Log.isDebug()) Log.d(TAG, "requestAudioFocus statusBarExManager_ audioSourceStartUp");
+                statusBarExManager_.audioSourceStartUp(StatusBarExConst.SOURCE_NAME_BLUETOOTH);
+                StatusBarExManagerData data = new StatusBarExManagerData();
 
-            if (settings_.advanced.modeMgrAudioVideoIdx() == 197) {
-                data.mSourceName = StatusBarExConst.SOURCE_NAME_BLUETOOTH;
+                if (settings_.advanced.modeMgrAudioVideoIdx() == 197) {
+                    data.mSourceName = StatusBarExConst.SOURCE_NAME_BLUETOOTH;
+                } else {
+                    data.mSourceName = StatusBarExConst.SOURCE_NAME_3RD_PARTY_AUTH;
+                }
+
+                statusBarExManager_.requestInterruptDraw(0, data);
+
+                registerSteeringMenuCallback();
+                registerModeMgrSWCallbacks();
+                notifySteeringMenuDispMode(1);
+
+                hasAudioFocus_ = true;
+
+                if (settings_.advanced.hondaImidEnabled()) {
+                    try {
+                        modeMgrManager_.setImidConnectStatus(0);
+                    } catch (Exception ignored) {}
+                }
+            };
+
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                focusTask.run();
             } else {
-                data.mSourceName = StatusBarExConst.SOURCE_NAME_3RD_PARTY_AUTH;
-            }
-
-            statusBarExManager_.requestInterruptDraw(0, data);
-
-            registerSteeringMenuCallback();
-            registerModeMgrSWCallbacks();
-            notifySteeringMenuDispMode(1);
-
-            hasAudioFocus_ = true;
-
-            if (settings_.advanced.hondaImidEnabled()) {
-                try {
-                    modeMgrManager_.setImidConnectStatus(0);
-                } catch (Exception ignored) {}
+                mainHandler_.post(focusTask);
             }
         }
     }
@@ -425,16 +433,30 @@ public class HondaConnectManager {
 
             isRunning_ = true;
 
-            if (Log.isDebug()) Log.d(TAG, "initAudioBinding -> hasAudioFocus= " + hasAudioFocus_);
-            if (hasAudioFocus_){
-                requestFocus(settings_.advanced.modeMgrAudioVideoIdx(), ModeMgrMode.REQUEST_BOTH);
+            // When OpenDroidAuto enters the foreground, assert Audio + Video focus (197) directly.
+            // This prevents starting in video-only mode (133), which blacks out the i-MID, leaves
+            // FM radio playing, and causes a disruptive mode renegotiation (133 -> 197) on first audio.
+            requestFocus(settings_.advanced.modeMgrAudioVideoIdx(), ModeMgrMode.REQUEST_BOTH);
 
-                registerSteeringMenuCallback();
-                registerModeMgrSWCallbacks();
-                notifySteeringMenuDispMode(1);
+            statusBarExManager_.audioSourceStartUp(StatusBarExConst.SOURCE_NAME_BLUETOOTH);
+            StatusBarExManagerData data = new StatusBarExManagerData();
+            if (settings_.advanced.modeMgrAudioVideoIdx() == 197) {
+                data.mSourceName = StatusBarExConst.SOURCE_NAME_BLUETOOTH;
             } else {
-                requestFocus(settings_.advanced.modeMgrVideoIdx(), ModeMgrMode.REQUEST_VIDEO);
-                registerModeMgrSWCallbacks();
+                data.mSourceName = StatusBarExConst.SOURCE_NAME_3RD_PARTY_AUTH;
+            }
+            statusBarExManager_.requestInterruptDraw(0, data);
+
+            registerSteeringMenuCallback();
+            registerModeMgrSWCallbacks();
+            notifySteeringMenuDispMode(1);
+
+            hasAudioFocus_ = true;
+
+            if (settings_.advanced.hondaImidEnabled() && modeMgrManager_ != null) {
+                try {
+                    modeMgrManager_.setImidConnectStatus(0);
+                } catch (Exception ignored) {}
             }
         } else {
             // THIRD_PARTY
@@ -813,7 +835,9 @@ public class HondaConnectManager {
                 StateMgrInfo initialInfo = stateMgrManager_.getAllState();
                 if (initialInfo != null && initialInfo.audioAddress > 0) {
                     if (Log.isDebug()) Log.d(TAG, "registerStateMgrCallback initial audioAddress: " + initialInfo.audioAddress);
-                    handleAudioAddressChanged(initialInfo.audioAddress);
+                    if (initialInfo.audioAddress == settings_.advanced.modeMgrAudioVideoIdx()) {
+                        hasAudioFocus_ = true;
+                    }
                 }
             } catch (Exception ignored) {}
         } else {
