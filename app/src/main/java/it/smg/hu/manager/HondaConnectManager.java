@@ -191,8 +191,11 @@ public class HondaConnectManager {
                 boundToSteeringMenuService_ = true;
                 steeringMenuServiceIface_ = ISteeringMenuService.Stub.asInterface(service);
 
-                registerSteeringMenuCallback();
-                notifySteeringMenuDispMode(1);
+                // Only capture steering wheel controls if Android Auto is actively open in foreground
+                if (isRunning_ || it.smg.hu.ui.PlayerActivity.isActive()) {
+                    registerSteeringMenuCallback();
+                    notifySteeringMenuDispMode(1);
+                }
             }
 
             @Override
@@ -294,9 +297,11 @@ public class HondaConnectManager {
                 } catch (Exception ignored) {}
             }
 
-            registerSteeringMenuCallback();
-            registerModeMgrSWCallbacks();
-            notifySteeringMenuDispMode(1);
+            if (isRunning_ || it.smg.hu.ui.PlayerActivity.isActive()) {
+                registerSteeringMenuCallback();
+                registerModeMgrSWCallbacks();
+                notifySteeringMenuDispMode(1);
+            }
 
             hasAudioFocus_ = true;
 
@@ -519,9 +524,11 @@ public class HondaConnectManager {
             }
 
             bindToWheelService();
-            registerSteeringMenuCallback();
-            registerModeMgrSWCallbacks();
-            notifySteeringMenuDispMode(1);
+            if (isRunning_ || it.smg.hu.ui.PlayerActivity.isActive()) {
+                registerSteeringMenuCallback();
+                registerModeMgrSWCallbacks();
+                notifySteeringMenuDispMode(1);
+            }
 
             if (settings_.advanced.hondaImidEnabled() && modeMgrManager_ != null) {
                 try {
@@ -539,6 +546,7 @@ public class HondaConnectManager {
     // Used in onPause (app in background)
     public void sendToBackground(){
         if (Log.isDebug()) Log.d(TAG, "sendToBackground -> app with auth " + authType() + " unregister SW callback");
+        isRunning_ = false;
         unregisterSteeringMenuCallback();
         unregisterModeMgrSWCallbacks();
         notifySteeringMenuDispMode(0);
@@ -1304,9 +1312,11 @@ public class HondaConnectManager {
             currentIdx_ = settings_.advanced.modeMgrAudioVideoIdx();
             currentModeState_ = ModeMgrMode.NOTIFY_BOTH;
 
-            registerSteeringMenuCallback();
-            registerModeMgrSWCallbacks();
-            notifySteeringMenuDispMode(1);
+            if (isRunning_ || it.smg.hu.ui.PlayerActivity.isActive()) {
+                registerSteeringMenuCallback();
+                registerModeMgrSWCallbacks();
+                notifySteeringMenuDispMode(1);
+            }
 
             startHeartbeat();
             ensureAudioUnmuted();

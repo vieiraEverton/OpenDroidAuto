@@ -121,6 +121,7 @@ public class PlayerActivity extends Activity implements ServiceConnection, Surfa
     protected void onResume() {
         super.onResume();
         if (Log.isDebug()) Log.d(TAG, "onResume");
+        isActive_ = true;
 
         Intent odaServiceIntent = new Intent(this, ODAService.class);
         startService(odaServiceIntent);
