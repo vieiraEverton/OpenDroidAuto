@@ -10,28 +10,29 @@
         android:layout_height="wrap_content"
         android:background="@null"
         android:contentDescription="@string/widget_aa_label"
+        android:padding="0dp"
         android:scaleType="fitCenter"
         android:src="@drawable/widget_aa_selector_idle" />
 
     <TextView
         android:id="@+id/widget_aa_label"
         android:layout_width="wrap_content"
-        android:layout_height="113dp"
+        android:layout_height="84dp"
         android:layout_alignLeft="@id/widget_aa_button"
         android:layout_alignRight="@id/widget_aa_button"
         android:layout_alignBottom="@id/widget_aa_button"
         android:clickable="false"
         android:focusable="false"
         android:gravity="center"
-        android:paddingLeft="6dp"
-        android:paddingRight="6dp"
+        android:paddingLeft="4dp"
+        android:paddingRight="4dp"
         android:shadowColor="#b0000000"
         android:shadowDy="1.5"
         android:shadowRadius="2.0"
         android:singleLine="true"
         android:text="@string/widget_aa_label"
         android:textColor="#fff0f0f0"
-        android:textSize="23dp"
+        android:textSize="22dp"
         android:textStyle="bold" />
 
 </RelativeLayout>

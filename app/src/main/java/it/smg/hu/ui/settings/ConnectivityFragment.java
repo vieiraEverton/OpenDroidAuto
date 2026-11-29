@@ -19,6 +19,9 @@ public class ConnectivityFragment extends BaseSettingsFragment {
 
         settings = Settings.instance();
 
+        CheckBox enableAutoStart = view.findViewById(R.id.enable_auto_start);
+        initCheckBox(enableAutoStart, settings.connectivity, Settings.Connectivity.CONN_AUTO_START, Settings.Connectivity.CONN_AUTO_START_DEFAULT_VALUE);
+
         CheckBox enableAd2p = view.findViewById(R.id.enable_ad2p);
         initCheckBox(enableAd2p, settings.connectivity, Settings.Connectivity.CONN_ENABLED_AD2P, Settings.Connectivity.CONN_ENABLED_AD2P_DEFAULT_VALUE);
 

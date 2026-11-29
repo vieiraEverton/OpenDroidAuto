@@ -307,12 +307,21 @@ public class Settings {
     }
 
     public class Connectivity extends Base {
+        public final static String CONN_AUTO_START = "conn_auto_start";
         public final static String CONN_ENABLED_AD2P = "audio_enable_ad2p";
         public final static String CONN_ENABLED_HFP = "audio_enable_hfp";
 
+        public final static boolean CONN_AUTO_START_DEFAULT_VALUE = true;
         public final static boolean CONN_ENABLED_AD2P_DEFAULT_VALUE = true;
         public final static boolean CONN_ENABLED_HFP_DEFAULT_VALUE = true;
 
+
+        public boolean autoStart(){
+            return SP.getBoolean(CONN_AUTO_START, CONN_AUTO_START_DEFAULT_VALUE);
+        }
+        public void autoStart(boolean value){
+            SP.edit().putBoolean(CONN_AUTO_START, value).apply();
+        }
 
         public boolean enableA2dp(){
             return SP.getBoolean(CONN_ENABLED_AD2P, CONN_ENABLED_AD2P_DEFAULT_VALUE);

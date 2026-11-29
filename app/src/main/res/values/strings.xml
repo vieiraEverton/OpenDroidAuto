@@ -101,6 +101,7 @@
 	<string name="input_settings_mic_source">Source Type</string>
 
 	<string name="conn_settings">Connectivity Settings</string>
+	<string name="conn_settings_autoStart">Auto-start Android Auto on USB connect</string>
 	<string name="conn_settings_enableAd2p">Enable AD2P</string>
 	<string name="conn_settings_enableHfp">Enable HFP</string>
 

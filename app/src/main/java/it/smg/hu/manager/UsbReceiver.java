@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbManager;
 
+import it.smg.hu.config.Settings;
 import it.smg.hu.service.ODAService;
 import it.smg.hu.ui.MainActivity;
 import it.smg.hu.ui.PlayerActivity;
@@ -37,6 +38,11 @@ public class UsbReceiver extends BroadcastReceiver {
         } else if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(action)) {
             manager.onUsbDetached(intent.getParcelableExtra(UsbManager.EXTRA_DEVICE));
         } else if (USBManager.ATTACH_AOAP_DEVICE.equals(action)) {
+            boolean autoStart = Settings.instance() == null || Settings.instance().connectivity.autoStart();
+            if (!autoStart) {
+                if (Log.isInfo()) Log.i(TAG, "auto-start disabled in settings; USB device ready for manual/widget launch");
+                return;
+            }
             if (!PlayerActivity.isActive()){
                 if (Log.isInfo()) Log.i(TAG, "auto-starting PlayerActivity on USB attach");
                 Intent startIntent = new Intent(context.getApplicationContext(), PlayerActivity.class);
