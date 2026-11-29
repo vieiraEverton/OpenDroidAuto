@@ -146,6 +146,9 @@ public class AudioCodec implements IAudioCodec, Runnable {
             }
             if (Log.isInfo()) Log.i(TAG, "Buffer size " + bufferSize + "*3");
             audioTrack = new AudioTrack(streamType_, sampleRate_, channels2num(channelConfig_), sampleSizeFromInt(sampleSize_), bufferSize * 3, AudioTrack.MODE_STREAM);
+            try {
+                audioTrack.setStereoVolume(AudioTrack.getMaxVolume(), AudioTrack.getMaxVolume());
+            } catch (Exception ignored) {}
         } catch (Exception e) {
             Log.e(TAG, "error in audiotrack creation", e);
             running_.set(false);

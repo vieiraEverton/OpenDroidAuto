@@ -24,6 +24,7 @@ public class MediaAudioOutput extends AudioOutput {
         if (settings_.advanced.hondaIntegrationEnabled()){
             if (Log.isDebug()) Log.d(TAG, "requestAudioFocus");
             hondaConnectManager_.requestAudioFocus();
+            hondaConnectManager_.ensureAudioUnmuted();
         }
 
         super.start();

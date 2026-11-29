@@ -94,7 +94,9 @@ public class KeymapFragment extends BaseSettingsFragment implements View.OnClick
         Spinner btnRight = view.findViewById(R.id.btn_right);
         initSpinner(btnRight, R.array.keymap_btn_labels, R.array.keymap_btn_values, settings.keymap, Settings.Keymap.KEYMAP_BTN_RIGHT, Settings.Keymap.KEYMAP_BTN_RIGHT_DEFAULT_VALUE);
 
-        if (settings.keymap.key(Settings.Keymap.KEYMAP_BTN_SOURCE) == 0){
+        if (settings.keymap.key(Settings.Keymap.KEYMAP_BTN_SOURCE) == 0
+                || settings.keymap.key(Settings.Keymap.KEYMAP_BTN_SOURCE) == Settings.Keymap.ACTION_CHANGE_SOURCE
+                || settings.keymap.key(Settings.Keymap.KEYMAP_BTN_SOURCE) == 127){
             settings.keymap.key(Settings.Keymap.KEYMAP_BTN_SOURCE, Settings.Keymap.KEYMAP_BTN_SOURCE_DEFAULT_VALUE);
         }
         Spinner btnSource = view.findViewById(R.id.btn_source);

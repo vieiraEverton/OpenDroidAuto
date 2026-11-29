@@ -119,9 +119,10 @@ public class InputDevice extends it.smg.libs.aasdk.projection.InputDevice implem
                     settings.keymap.key(c.keyName(), c.defaultAction());
                     v = c.defaultAction();
                 }
-                // If it's the SOURCE button and unassigned or legacy default, set to ACTION_CHANGE_SOURCE
-                if (c == KeymapFragment.KeyMap.SOURCE && v == 0) {
-                    v = Settings.Keymap.ACTION_CHANGE_SOURCE;
+                // Default SOURCE button to TOGGLE_PLAY (85) for seamless Play/Pause on steering wheel
+                if (c == KeymapFragment.KeyMap.SOURCE && (v == 0 || v == 127 || v == Settings.Keymap.ACTION_CHANGE_SOURCE)) {
+                    v = 85;
+                    settings.keymap.key(c.keyName(), 85);
                 }
                 supportedButtonCodes_.put(k, v);
             }
