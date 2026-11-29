@@ -329,11 +329,14 @@ public class PlayerActivity extends Activity implements ServiceConnection, Surfa
 
             } else if (ODAService.STOP_VIDEO_INDICATION.equalsIgnoreCase(intent.getAction())){
                 HondaConnectManager hm = hondaManager();
-                boolean recentlyResumed = (SystemClock.elapsedRealtime() - lastResumeTimeMs_) < 2500L;
+                long elapsedSinceResume = SystemClock.elapsedRealtime() - lastResumeTimeMs_;
+                boolean recentlyResumed = elapsedSinceResume < 2500L;
                 boolean voiceProtected = (hm != null && hm.isVoiceOrTalkSuppressionActive());
                 if (recentlyResumed || voiceProtected) {
-                    if (Log.isInfo()) Log.i(TAG, "Ignoring STOP_VIDEO_INDICATION during voice/resume (recentlyResumed=" + recentlyResumed + ", voiceProtected=" + voiceProtected + ")");
-                    if (odaService_ != null && isActive_) {
+                    if (Log.isInfo()) Log.i(TAG, "Ignoring STOP_VIDEO_INDICATION during voice/resume (elapsed=" + elapsedSinceResume + "ms, voiceProtected=" + voiceProtected + ")");
+                    // Within 500ms of onResume(), onServiceConnected() just requested gainFocus();
+                    // calling gainFocus() again immediately can start a duplicate OMX decoder (-22).
+                    if (odaService_ != null && isActive_ && elapsedSinceResume >= 500L) {
                         odaService_.gainFocus();
                     }
                 } else {

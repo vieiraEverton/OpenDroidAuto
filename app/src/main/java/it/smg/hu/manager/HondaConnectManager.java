@@ -136,6 +136,8 @@ public class HondaConnectManager {
     private volatile long lastTalkKeyTimeMs_;
     private volatile long lastBackgroundTimeMs_;
     private volatile long lastReclaimTimeMs_;
+    private volatile long lastVoiceTagReleaseTimeMs_;
+    private volatile long lastSpeechAudioStartMs_;
     private boolean wasMediaPlayingBeforeSourceSwitch_;
     private Runnable audioSourceSwitchRunnable_;
     private Runnable voiceSessionCleanupRunnable_;
@@ -178,6 +180,8 @@ public class HondaConnectManager {
         lastTalkKeyTimeMs_ = 0L;
         lastBackgroundTimeMs_ = 0L;
         lastReclaimTimeMs_ = 0L;
+        lastVoiceTagReleaseTimeMs_ = 0L;
+        lastSpeechAudioStartMs_ = 0L;
         restoreActivity_ = false;
         mainHandler_ = new Handler(Looper.getMainLooper());
         currentModeState_ = 0;
@@ -835,7 +839,7 @@ public class HondaConnectManager {
 
             if (shouldRestore) {
                 // Cancel native Honda VoiceTag if ModeMgrService launched it on TALK press
-                long[] cancelDelays = {150L, 500L};
+                long[] cancelDelays = {80L, 300L};
                 for (long delay : cancelDelays) {
                     mainHandler_.postDelayed(() -> {
                         if (isSessionActive_ && isVoiceOrTalkSuppressionActive()) {
@@ -844,9 +848,9 @@ public class HondaConnectManager {
                     }, delay);
                 }
 
-                // Bring PlayerActivity back to front: VoiceTagMainActivity.onPause() immediately
-                // calls applicationFinish(), aborting native VoiceTag before it hijacks audio/screen.
-                long[] restoreDelays = {250L, 750L, 1400L};
+                // Bring PlayerActivity back to front quickly: VoiceTagMainActivity.onPause()
+                // calls applicationFinish(), aborting native VoiceTag BEFORE it requests channel 133.
+                long[] restoreDelays = {100L, 300L, 700L, 1400L};
                 for (long delay : restoreDelays) {
                     mainHandler_.postDelayed(() -> {
                         if (!isSessionActive_ || !restoreAfterVoiceTag_) {
@@ -877,6 +881,7 @@ public class HondaConnectManager {
         final boolean inVoiceSession = voiceSessionActive_ || micVrStarted_
                 || hasAudioFocusForMic_ || isTalkWindowActive();
         speechAudioActive_ = true;
+        lastSpeechAudioStartMs_ = SystemClock.elapsedRealtime();
         if (inVoiceSession) {
             voiceSessionActive_ = true;
         }
@@ -907,23 +912,7 @@ public class HondaConnectManager {
                 audioSourceSwitchRunnable_ = null;
             }
 
-            if (isPreinstall() && modeMgrManager_ != null) {
-                int targetIdx = settings_.advanced.modeMgrAudioVideoIdx();
-                boolean needFocus = !hasAudioFocus_;
-                if (!needFocus) {
-                    try {
-                        int onAudio = modeMgrManager_.getModeMgrOnAudioAddr();
-                        if (onAudio > 0 && onAudio != targetIdx) {
-                            needFocus = true;
-                        }
-                    } catch (Exception ignored) {}
-                }
-                if (needFocus) {
-                    if (Log.isInfo()) Log.i(TAG, "onSpeechAudioStart: reclaiming " + targetIdx + " for assistant reply");
-                    requestFocus(targetIdx, ModeMgrMode.REQUEST_BOTH);
-                    hasAudioFocus_ = true;
-                }
-            }
+            reclaimAAFocusOnMainThread();
             ensureAudioUnmuted();
             ensureSpeechAudioUnmuted();
         });
@@ -931,17 +920,25 @@ public class HondaConnectManager {
 
     public void onSpeechAudioStop() {
         speechAudioActive_ = false;
+        long speechDurationMs = lastSpeechAudioStartMs_ > 0L
+                ? (SystemClock.elapsedRealtime() - lastSpeechAudioStartMs_)
+                : 0L;
+        // Gemini / Google Assistant plays a short confirmation chime (< 1.5s) before thinking
+        // for ~2-3s and speaking the full reply. Keep protection longer after short chimes.
+        boolean shortChime = speechDurationMs < 1500L;
         if (Log.isInfo()) {
-            Log.i(TAG, "onSpeechAudioStop: micVrStarted=" + micVrStarted_
+            Log.i(TAG, "onSpeechAudioStop: durationMs=" + speechDurationMs
+                    + ", shortChime=" + shortChime
+                    + ", micVrStarted=" + micVrStarted_
                     + ", hasAudioFocusForMic=" + hasAudioFocusForMic_
                     + ", voiceSessionActive=" + voiceSessionActive_
                     + ", restoreAfterVoiceTag=" + restoreAfterVoiceTag_);
         }
 
         if (isPreinstall() && hasAudioFocusForMic_ && !micVrStarted_) {
-            scheduleDeferredMicRelease(600L);
+            scheduleDeferredMicRelease(shortChime ? 4500L : 800L);
         } else if (voiceSessionActive_ || restoreAfterVoiceTag_) {
-            scheduleVoiceSessionTimeout(1500L);
+            scheduleVoiceSessionTimeout(shortChime ? 5000L : 1500L);
             if (restoreAfterVoiceTag_ && isSessionActive_ && !PlayerActivity.isActive()) {
                 restorePlayerActivity();
             }
@@ -965,6 +962,50 @@ public class HondaConnectManager {
         });
     }
 
+    private void releaseStuckVoiceTagAndReclaimAA(final int modeStateToRelease) {
+        mainHandler_.post(() -> {
+            if (!isPreinstall() || modeMgrManager_ == null || !isSessionActive_) {
+                return;
+            }
+            long now = SystemClock.elapsedRealtime();
+            if (lastVoiceTagReleaseTimeMs_ > 0L && (now - lastVoiceTagReleaseTimeMs_) < 300L) {
+                return;
+            }
+            lastVoiceTagReleaseTimeMs_ = now;
+
+            int offMode = (modeStateToRelease > 0) ? modeStateToRelease : ModeMgrMode.CONFIRM_BOTH;
+            if (Log.isInfo()) {
+                Log.i(TAG, "releaseStuckVoiceTagAndReclaimAA: releasing channel 133 (mode=" + offMode + ") to unblock 197");
+            }
+
+            if (currentIdx_ == MODEMGR_ADDR_VOICETAG) {
+                stopHeartbeat();
+                currentIdx_ = 255;
+                currentModeState_ = 0;
+            }
+            hasAudioFocus_ = false;
+
+            try {
+                int ret = modeMgrManager_.sendModeMgrOffReq(MODEMGR_ADDR_VOICETAG, offMode);
+                if (Log.isInfo()) Log.i(TAG, "releaseStuckVoiceTagAndReclaimAA: sendModeMgrOffReq(133, " + offMode + ") ret=" + ret);
+            } catch (Exception e) {
+                Log.w(TAG, "Error releasing channel 133", e);
+            }
+
+            // Reclaim 197 right after ModeMgr processes the 133 OFF request
+            mainHandler_.postDelayed(() -> {
+                if (!isSessionActive_) {
+                    return;
+                }
+                if (!PlayerActivity.isActive()) {
+                    restorePlayerActivity();
+                }
+                lastReclaimTimeMs_ = 0L;
+                reclaimAAFocusOnMainThread();
+            }, 180L);
+        });
+    }
+
     private void reclaimAAFocusOnMainThread() {
         mainHandler_.post(() -> {
             if (!isPreinstall() || modeMgrManager_ == null || !isSessionActive_) {
@@ -981,6 +1022,13 @@ public class HondaConnectManager {
             if (hasAudioFocus_ && onAudio == targetIdx && onVideo == targetIdx) {
                 ensureAudioUnmuted();
                 ensureSpeechAudioUnmuted();
+                return;
+            }
+
+            // ModeMgr rejects 197 (reason=3) whenever high-priority channel 133 (VoiceTag) is held.
+            // Release 133 first before requesting 197.
+            if (onAudio == MODEMGR_ADDR_VOICETAG || onVideo == MODEMGR_ADDR_VOICETAG) {
+                releaseStuckVoiceTagAndReclaimAA(ModeMgrMode.CONFIRM_BOTH);
                 return;
             }
 
@@ -1923,6 +1971,30 @@ public class HondaConnectManager {
             int ret = modeMgrManager_.sendModeMgrOnCnf(idx, modestate);
             if (Log.isDebug()) Log.d(TAG, "rcvOnInsCmd sendModeMgrOnCnf ret = " + ret);
 
+            // ODA only ever requests channel 133 for VIDEO-ONLY (sound_param == 0) when the user is
+            // listening to native radio/CD. Receiving AUDIO on 133 (or any grant on 133 during an active
+            // AA voice/TALK session) means native VoiceTag requested 133 and ModeMgr delivered it to ODA's
+            // callback. Holding 133 alive blocks 197 with rcvOnReqCmdFailed(reason=3) and locks the screen
+            // black + I-MID "Audio off", so release 133 immediately and reclaim 197.
+            if (idx == MODEMGR_ADDR_VOICETAG
+                    && (sound_param != 0 || (isSessionActive_ && isVoiceOrTalkSuppressionActive()))) {
+                if (Log.isWarn()) {
+                    Log.w(TAG, "Unexpected VoiceTag 133 grant (modestate=" + modestate
+                            + ", sound=" + sound_param + ") -> releasing 133 and reclaiming 197");
+                }
+                if (settings_.advanced.hondaImidEnabled() && modeMgrManager_ != null) {
+                    try {
+                        modeMgrManager_.setImidConnectStatus(0);
+                    } catch (Exception ignored) {}
+                }
+                hasAudioFocus_ = false;
+                if (waitCondOn_ != null) {
+                    waitCondOn_.countDown();
+                }
+                releaseStuckVoiceTagAndReclaimAA(modestate);
+                return;
+            }
+
             if (image_param != 0){
                 if (Log.isDebug()) Log.d(TAG, "rcvOnInsCmd sendModeMgrCompDisp idx= " + idx);
                 modeMgrManager_.sendModeMgrCompDisp(idx, 1);
@@ -1959,7 +2031,7 @@ public class HondaConnectManager {
         }
 
         public void rcvOffInsCmd(int modestate) {
-            if (Log.isDebug()) Log.d(TAG, "rcvOffInsCmd modestate = " + modestate);
+            if (Log.isInfo()) Log.i(TAG, "rcvOffInsCmd idx=" + settings_.advanced.modeMgrVideoIdx() + ", modestate=" + modestate);
 
             int sound_param = modestate & ModeMgrMode.NOTIFY_AUDIO;
             int image_param = modestate & ModeMgrMode.NOTIFY_VIDEO;
@@ -2119,6 +2191,12 @@ public class HondaConnectManager {
 
         public void rcvOnReqCmdFailed(int audioaddr, int videoaddr, int reason) {
             if (Log.isWarn()) Log.w(TAG, "rcvOnReqCmdFailed audioaddr=" + audioaddr + ", videoaddr=" + videoaddr + ", reason=" + reason);
+            if (waitCondOn_ != null) {
+                waitCondOn_.countDown();
+            }
+            if (isSessionActive_ && (audioaddr == MODEMGR_ADDR_VOICETAG || videoaddr == MODEMGR_ADDR_VOICETAG)) {
+                releaseStuckVoiceTagAndReclaimAA(ModeMgrMode.CONFIRM_BOTH);
+            }
         }
 
         public void rcvVideoPwrCmd(int addr) {
