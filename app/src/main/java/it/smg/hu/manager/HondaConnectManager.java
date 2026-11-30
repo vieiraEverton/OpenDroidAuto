@@ -48,6 +48,7 @@ import java.util.concurrent.TimeUnit;
 import it.smg.hu.config.Settings;
 import it.smg.hu.projection.InputDevice;
 import it.smg.hu.projection.MediaStatusEvent;
+import it.smg.hu.service.ODAService;
 import it.smg.hu.ui.PlayerActivity;
 import it.smg.hu.ui.settings.KeymapFragment;
 import it.smg.libs.aasdk.messenger.ChannelId;
@@ -88,6 +89,12 @@ public class HondaConnectManager {
     private static final int MODEMGR_ADDR_SIRI = 136;
     private static final long TALK_SUPPRESSION_WINDOW_MS = 5000L;
     private static final long VOICE_SESSION_TIMEOUT_MS = 15000L;
+    private static final long COLD_BOOT_READY_TIMEOUT_MS = 15000L;
+    private static final long COLD_BOOT_POLL_INTERVAL_MS = 400L;
+    private static final long COLD_BOOT_SETTLE_DELAY_MS = 800L;
+    private static final long STARTUP_AUDIO_OFF_GUARD_MS = 3000L;
+    private static final long AUDIO_OFF_DEBOUNCE_MS = 1800L;
+    private static final long NATIVE_SOURCE_DEBOUNCE_MS = 250L;
     private static final String ACTION_HONDA_STRG_KEY_EVENT = "com.fujitsu_ten.android.content.extra.STRG_KEY_EVENT";
     private static final String EXTRA_HONDA_STRG_KEY_EVENT = "strg_key_event";
     private static final int EXTRA_HONDA_STRG_KEY_VOICE_CANCEL = 4;
@@ -138,10 +145,14 @@ public class HondaConnectManager {
     private volatile long lastReclaimTimeMs_;
     private volatile long lastVoiceTagReleaseTimeMs_;
     private volatile long lastSpeechAudioStartMs_;
+    private volatile long lastInitAudioBindingMs_;
     private boolean wasMediaPlayingBeforeSourceSwitch_;
     private Runnable audioSourceSwitchRunnable_;
     private Runnable voiceSessionCleanupRunnable_;
     private Runnable deferredMicReleaseRunnable_;
+    private Runnable bootLaunchRunnable_;
+    private Runnable startupFocusVerifyRunnable_;
+    private Runnable startupFocusSecondVerifyRunnable_;
     private ProcessControl pControl_;
     private CountDownLatch waitCondOn_;
     private CountDownLatch waitCondOff_;
@@ -182,6 +193,7 @@ public class HondaConnectManager {
         lastReclaimTimeMs_ = 0L;
         lastVoiceTagReleaseTimeMs_ = 0L;
         lastSpeechAudioStartMs_ = 0L;
+        lastInitAudioBindingMs_ = 0L;
         restoreActivity_ = false;
         mainHandler_ = new Handler(Looper.getMainLooper());
         currentModeState_ = 0;
@@ -403,7 +415,223 @@ public class HondaConnectManager {
         }
     }
 
+    private void setImidSafeZero() {
+        if (isPreinstall() && modeMgrManager_ != null) {
+            try {
+                modeMgrManager_.setImidConnectStatus(0);
+            } catch (Exception ignored) {}
+        }
+    }
+
+    public boolean isHeadUnitBootReady() {
+        if (!isPreinstall() || stateMgrManager_ == null) {
+            return true;
+        }
+        try {
+            StateMgrInfo state = stateMgrManager_.getAllState();
+            if (state == null) {
+                return true;
+            }
+            return state.openingScreen == StateMgrServiceConst.STATE_OFF
+                    && state.audioResumeCompleted == StateMgrServiceConst.STATE_COMPLETED
+                    && state.videoResumeCompleted == StateMgrServiceConst.STATE_COMPLETED;
+        } catch (Throwable t) {
+            return true;
+        }
+    }
+
+    public void cancelPendingBootLaunch() {
+        mainHandler_.post(() -> {
+            if (bootLaunchRunnable_ != null) {
+                mainHandler_.removeCallbacks(bootLaunchRunnable_);
+                bootLaunchRunnable_ = null;
+            }
+        });
+    }
+
+    private void startPlayerActivityIntent(Context appCtx, String mode) {
+        Intent startIntent = new Intent(appCtx, PlayerActivity.class);
+        startIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+        startIntent.putExtra("mode", mode);
+        appCtx.startActivity(startIntent);
+    }
+
+    public void launchPlayerWhenBootReady(final Context context, final String mode) {
+        final Context appCtx = context.getApplicationContext();
+        if (isHeadUnitBootReady()) {
+            cancelPendingBootLaunch();
+            if (!PlayerActivity.isActive()) {
+                if (Log.isInfo()) Log.i(TAG, "auto-starting PlayerActivity on USB attach");
+                startPlayerActivityIntent(appCtx, mode);
+            }
+            return;
+        }
+
+        adjustPermission();
+        final long startWaitMs = SystemClock.elapsedRealtime();
+        if (Log.isInfo()) {
+            Log.i(TAG, "Cold boot detected (OpeningScreen/ModeMgr resume active); deferring PlayerActivity launch until ready");
+        }
+
+        mainHandler_.post(() -> {
+            if (bootLaunchRunnable_ != null) {
+                mainHandler_.removeCallbacks(bootLaunchRunnable_);
+                bootLaunchRunnable_ = null;
+            }
+            Runnable poll = new Runnable() {
+                @Override
+                public void run() {
+                    bootLaunchRunnable_ = null;
+                    if (PlayerActivity.isActive()) {
+                        return;
+                    }
+                    if (ODAService.MODE_USB.equals(mode)
+                            && (USBManager.instance() == null || USBManager.instance().aoapDevice() == null)) {
+                        if (Log.isInfo()) Log.i(TAG, "USB detached while waiting for cold boot readiness; cancelling launch");
+                        return;
+                    }
+                    long waitedMs = SystemClock.elapsedRealtime() - startWaitMs;
+                    boolean ready = isHeadUnitBootReady();
+                    if (ready || waitedMs >= COLD_BOOT_READY_TIMEOUT_MS) {
+                        long settleMs = ready ? COLD_BOOT_SETTLE_DELAY_MS : 0L;
+                        if (Log.isInfo()) {
+                            Log.i(TAG, "Cold boot wait complete (ready=" + ready + ", waited=" + waitedMs
+                                    + "ms) -> launching PlayerActivity in " + settleMs + "ms");
+                        }
+                        bootLaunchRunnable_ = () -> {
+                            bootLaunchRunnable_ = null;
+                            if (PlayerActivity.isActive()) {
+                                return;
+                            }
+                            if (ODAService.MODE_USB.equals(mode)
+                                    && (USBManager.instance() == null || USBManager.instance().aoapDevice() == null)) {
+                                return;
+                            }
+                            startPlayerActivityIntent(appCtx, mode);
+                        };
+                        if (settleMs > 0L) {
+                            mainHandler_.postDelayed(bootLaunchRunnable_, settleMs);
+                        } else {
+                            bootLaunchRunnable_.run();
+                        }
+                    } else {
+                        bootLaunchRunnable_ = this;
+                        mainHandler_.postDelayed(this, COLD_BOOT_POLL_INTERVAL_MS);
+                    }
+                }
+            };
+            bootLaunchRunnable_ = poll;
+            mainHandler_.postDelayed(poll, COLD_BOOT_POLL_INTERVAL_MS);
+        });
+    }
+
+    private void cancelStartupFocusVerification() {
+        if (startupFocusVerifyRunnable_ != null) {
+            mainHandler_.removeCallbacks(startupFocusVerifyRunnable_);
+            startupFocusVerifyRunnable_ = null;
+        }
+        if (startupFocusSecondVerifyRunnable_ != null) {
+            mainHandler_.removeCallbacks(startupFocusSecondVerifyRunnable_);
+            startupFocusSecondVerifyRunnable_ = null;
+        }
+    }
+
+    private void scheduleStartupFocusVerification() {
+        mainHandler_.post(() -> {
+            cancelStartupFocusVerification();
+            startupFocusVerifyRunnable_ = () -> {
+                startupFocusVerifyRunnable_ = null;
+                verifyStartupFocusOnce();
+            };
+            startupFocusSecondVerifyRunnable_ = () -> {
+                startupFocusSecondVerifyRunnable_ = null;
+                verifyStartupFocusOnce();
+            };
+            mainHandler_.postDelayed(startupFocusVerifyRunnable_, 1500L);
+            mainHandler_.postDelayed(startupFocusSecondVerifyRunnable_, 3500L);
+        });
+    }
+
+    private void verifyStartupFocusOnce() {
+        if (!isPreinstall() || modeMgrManager_ == null || !isSessionActive_) {
+            return;
+        }
+        if (!isRunning_ && !PlayerActivity.isActive()) {
+            return;
+        }
+        if (isOnNativeAudioSource_ || isVoiceOrTalkSuppressionActive()) {
+            return;
+        }
+
+        int targetIdx = settings_.advanced.modeMgrAudioVideoIdx();
+        int onAudio = -1;
+        int onVideo = -1;
+        try {
+            onAudio = modeMgrManager_.getModeMgrOnAudioAddr();
+            onVideo = modeMgrManager_.getModeMgrOnVideoAddr();
+        } catch (Exception ignored) {}
+
+        // Never interrupt reverse camera (92) or active phone call (87/109/198)
+        if (onVideo == 92 || onVideo == 198 || onAudio == 87 || onAudio == 109) {
+            return;
+        }
+
+        if (onAudio == targetIdx && onVideo == targetIdx) {
+            if (currentIdx_ != targetIdx || currentModeState_ == 0) {
+                if (Log.isInfo()) {
+                    Log.i(TAG, "verifyStartupFocus: ModeMgr on " + targetIdx + "/" + targetIdx
+                            + " without local confirmation -> confirming CompDisp & heartbeat");
+                }
+                hasAudioFocus_ = true;
+                currentIdx_ = targetIdx;
+                currentModeState_ = ModeMgrMode.NOTIFY_BOTH;
+                try {
+                    modeMgrManager_.sendModeMgrOnCnf(targetIdx, ModeMgrMode.CONFIRM_BOTH);
+                    modeMgrManager_.sendModeMgrCompDisp(targetIdx, 1);
+                } catch (Exception ignored) {}
+                startHeartbeat();
+            }
+            ensureAudioUnmuted();
+            setImidSafeZero();
+            return;
+        }
+
+        if (!isHeadUnitBootReady()) {
+            if (Log.isInfo()) {
+                Log.i(TAG, "verifyStartupFocus: head unit still completing boot resume; will retry");
+            }
+            return;
+        }
+
+        if (Log.isInfo()) {
+            Log.i(TAG, "verifyStartupFocus: focus not yet on " + targetIdx
+                    + " (onAudio=" + onAudio + ", onVideo=" + onVideo
+                    + ", currentIdx=" + currentIdx_ + ") -> re-asserting 197");
+        }
+
+        if (modeMgrServiceAudioVideoCallBack_ == null || modeMgrServiceVideoCallBack_ == null) {
+            registerModeMgrCallback();
+        }
+        if (onAudio == MODEMGR_ADDR_VOICETAG || onVideo == MODEMGR_ADDR_VOICETAG) {
+            releaseStuckVoiceTagAndReclaimAA(ModeMgrMode.CONFIRM_BOTH);
+            return;
+        }
+
+        currentIdx_ = 255;
+        currentModeState_ = 0;
+        hasAudioFocus_ = true;
+        requestFocus(targetIdx, ModeMgrMode.REQUEST_BOTH);
+        ensureAudioUnmuted();
+        setImidSafeZero();
+    }
+
     public void releaseAudioFocus(){
+        // Never request video-only channel 133 (VoiceTag) when the AA session is shutting down:
+        // doing so after endAudioBinding() leaves ModeMgr wedged on 133 with blank I-MID & muted audio.
+        if (!isSessionActive_) {
+            hasAudioFocus_ = false;
+            return;
+        }
         // If AUTH_TYPE <> preinstall the app has already audio focus
         if (isPreinstall() && modeMgrManager_ != null && hasAudioFocus_) {
             releaseFocus(settings_.advanced.modeMgrAudioVideoIdx(), ModeMgrMode.REQUEST_AUDIO);
@@ -415,11 +643,7 @@ public class HondaConnectManager {
             unregisterModeMgrSWCallbacks();
             notifySteeringMenuDispMode(0);
 
-            if (settings_.advanced.hondaImidEnabled()) {
-                try {
-                    modeMgrManager_.setImidConnectStatus(0);
-                } catch (Exception ignored) {}
-            }
+            setImidSafeZero();
         }
     }
 
@@ -514,30 +738,29 @@ public class HondaConnectManager {
         if (isPreinstall()) {
             registerModeMgrCallback();
             registerStateMgrCallback();
-
-            if (settings_.advanced.hondaImidEnabled()) {
-                try {
-                    int status = 0;
-                    if (Log.isDebug()) Log.d(TAG, "initialize setImidConnectStatus " + status);
-                    int ret = modeMgrManager_.setImidConnectStatus(status);
-                    if (Log.isDebug()) Log.d(TAG, "initialize setImidConnectStatus ret= " + ret);
-                } catch (Exception e) {
-                    Log.w(TAG, "Could not set i-MID connect status", e);
-                }
-            }
+            setImidSafeZero();
         }
     }
 
     // Used in onResume
     public void initAudioBinding(){
         if (Log.isDebug()) Log.d(TAG, "initAudioBinding -> app with auth " + authType());
+        cancelPendingBootLaunch();
         isSessionActive_ = true;
         isRunning_ = true;
         restoreAfterVoiceTag_ = false;
+        lastInitAudioBindingMs_ = SystemClock.elapsedRealtime();
 
         // if app has THIRD_PARTY auth will have exclusive audio focus, only bind wheel service
         if (isPreinstall()){
             if (Log.isDebug()) Log.d(TAG, "initAudioBinding -> app auth = preinstall -> register ModeMgr and SW callback");
+
+            if (modeMgrServiceAudioVideoCallBack_ == null || modeMgrServiceVideoCallBack_ == null) {
+                registerModeMgrCallback();
+            }
+            if (stateMgrServiceCallBack_ == null) {
+                registerStateMgrCallback();
+            }
 
             int targetAudioAddr = settings_.advanced.modeMgrAudioVideoIdx();
 
@@ -609,11 +832,8 @@ public class HondaConnectManager {
                 notifySteeringMenuDispMode(1);
             }
 
-            if (settings_.advanced.hondaImidEnabled() && modeMgrManager_ != null) {
-                try {
-                    modeMgrManager_.setImidConnectStatus(0);
-                } catch (Exception ignored) {}
-            }
+            setImidSafeZero();
+            scheduleStartupFocusVerification();
         } else {
             // THIRD_PARTY
             if (Log.isDebug()) Log.d(TAG, "initAudioBinding -> using authType not PREINSTALL -> register SW callback and notify");
@@ -627,6 +847,7 @@ public class HondaConnectManager {
         if (Log.isDebug()) Log.d(TAG, "sendToBackground -> app with auth " + authType() + " unregister SW callback");
         isRunning_ = false;
         lastBackgroundTimeMs_ = SystemClock.elapsedRealtime();
+        mainHandler_.post(this::cancelStartupFocusVerification);
         unregisterSteeringMenuCallback();
         unregisterModeMgrSWCallbacks();
         notifySteeringMenuDispMode(0);
@@ -635,13 +856,16 @@ public class HondaConnectManager {
     public void endAudioBinding(){
         if (Log.isDebug()) Log.d(TAG, "endAudioBinding -> app with auth " + authType());
 
+        boolean hadAudioFocus = hasAudioFocus_;
         isSessionActive_ = false;
         isRunning_ = false;
+        hasAudioFocus_ = false;
         voiceSessionActive_ = false;
         speechAudioActive_ = false;
         restoreAfterVoiceTag_ = false;
         restoreActivity_ = false;
         mainHandler_.post(() -> {
+            cancelStartupFocusVerification();
             if (audioSourceSwitchRunnable_ != null) {
                 mainHandler_.removeCallbacks(audioSourceSwitchRunnable_);
                 audioSourceSwitchRunnable_ = null;
@@ -661,29 +885,23 @@ public class HondaConnectManager {
         if (isPreinstall()){
             if (Log.isDebug()) Log.d(TAG, "endAudioBinding -> auth PREINSTALL -> release audio and unregister modemgr callback");
 
-            int ret;
+            stopHeartbeat();
 
-            if ( currentIdx_ != 255 ) {
-                releaseFocus(currentIdx_, currentModeState_);
+            if (currentIdx_ != 255) {
+                releaseFocus(currentIdx_, currentModeState_ != 0 ? currentModeState_ : ModeMgrMode.CONFIRM_BOTH);
+                currentIdx_ = 255;
+                currentModeState_ = 0;
+            } else if (hadAudioFocus) {
+                releaseFocus(settings_.advanced.modeMgrAudioVideoIdx(), ModeMgrMode.REQUEST_BOTH);
             }
 
-            if (hasAudioFocus_){
+            if (hadAudioFocus){
                 notifySteeringMenuDispMode(0);
             }
 
             unregisterModeMgrCallback();
             unregisterStateMgrCallback();
-
-            if (settings_.advanced.hondaImidEnabled()) {
-                try {
-                    if (Log.isDebug()) Log.d(TAG, "releaseFocus setImidConnectStatus 0");
-                    ret = modeMgrManager_.setImidConnectStatus(0);
-                    if (Log.isDebug()) Log.d(TAG, "releaseFocus setImidConnectStatus ret= " + ret);
-                } catch (Exception e) {
-                    Log.w(TAG, "Could not set i-MID connect status", e);
-                }
-            }
-
+            setImidSafeZero();
         }
 
         unregisterSteeringMenuCallback();
@@ -1287,7 +1505,6 @@ public class HondaConnectManager {
                 hasAudioFocusForMic_ = false;
                 lastTalkKeyTimeMs_ = 0L;
                 releaseFocus(settings_.advanced.modeMgrAudioVideoIdx(), ModeMgrMode.REQUEST_AUDIO);
-                requestFocus(settings_.advanced.modeMgrVideoIdx(), ModeMgrMode.REQUEST_VIDEO);
             } else {
                 // Defer releasing 197 back to native source so the assistant's SpeechAudio reply
                 // can play uninterrupted on 197 (onSpeechAudioStart cancels this timer, and
@@ -1341,16 +1558,27 @@ public class HondaConnectManager {
         if (Log.isDebug()) Log.d(TAG, "registerModeMgrCallback");
         if (modeMgrManager_ != null) {
             int idx = settings_.advanced.modeMgrAudioVideoIdx();
-            if (Log.isDebug()) Log.d(TAG, "registerModeMgrCallback idx " + idx);
-            modeMgrServiceAudioVideoCallBack_ = new ModeMgrServiceVideoAudioCallBack();
-            int ret = modeMgrManager_.registerModeMgrCallback(idx, modeMgrServiceAudioVideoCallBack_);
-            if (Log.isDebug()) Log.d(TAG, "registerModeMgrCallback ret " + ret);
+            if (modeMgrServiceAudioVideoCallBack_ == null) {
+                try {
+                    // Clear any stale BinderProxy left in ModeMgrService by a killed/previous process
+                    modeMgrManager_.unregisterModeMgrCallback(idx);
+                } catch (Exception ignored) {}
+                if (Log.isDebug()) Log.d(TAG, "registerModeMgrCallback idx " + idx);
+                modeMgrServiceAudioVideoCallBack_ = new ModeMgrServiceVideoAudioCallBack();
+                int ret = modeMgrManager_.registerModeMgrCallback(idx, modeMgrServiceAudioVideoCallBack_);
+                if (Log.isDebug()) Log.d(TAG, "registerModeMgrCallback ret " + ret);
+            }
 
             idx = settings_.advanced.modeMgrVideoIdx();
-            if (Log.isDebug()) Log.d(TAG, "registerModeMgrCallback idx " + idx);
-            modeMgrServiceVideoCallBack_ = new ModeMgrServiceVideoCallBack();
-            ret = modeMgrManager_.registerModeMgrCallback(idx, modeMgrServiceVideoCallBack_);
-            if (Log.isDebug()) Log.d(TAG, "registerModeMgrCallback ret " + ret);
+            if (modeMgrServiceVideoCallBack_ == null) {
+                try {
+                    modeMgrManager_.unregisterModeMgrCallback(idx);
+                } catch (Exception ignored) {}
+                if (Log.isDebug()) Log.d(TAG, "registerModeMgrCallback idx " + idx);
+                modeMgrServiceVideoCallBack_ = new ModeMgrServiceVideoCallBack();
+                int ret = modeMgrManager_.registerModeMgrCallback(idx, modeMgrServiceVideoCallBack_);
+                if (Log.isDebug()) Log.d(TAG, "registerModeMgrCallback ret " + ret);
+            }
         } else {
             Log.w(TAG, "modeMgrManager_ null -> do nothing");
         }
@@ -1905,14 +2133,46 @@ public class HondaConnectManager {
                 return;
             }
 
-            // Use a 600ms debounce when addr == 255 to ignore brief 90ms Bluetooth reconnect transients
-            long delayMs = (audioAddress == 255) ? 600 : 200;
+            // Ignore transient Audio Off (255) right after initAudioBinding(): when the car boots
+            // with audio off or while Bluetooth HFP/A2DP is still linking, StateMgr briefly reports
+            // 255 before ModeMgr finishes switching to 197. Surrendering here wedges ODA into 133.
+            long sinceInitMs = lastInitAudioBindingMs_ > 0L
+                    ? (SystemClock.elapsedRealtime() - lastInitAudioBindingMs_)
+                    : Long.MAX_VALUE;
+            if (audioAddress == 255 && isSessionActive_
+                    && (isRunning_ || PlayerActivity.isActive())
+                    && sinceInitMs < STARTUP_AUDIO_OFF_GUARD_MS) {
+                if (Log.isInfo()) {
+                    Log.i(TAG, "Ignoring startup Audio Off (255) transient (" + sinceInitMs
+                            + "ms since initAudioBinding); waiting for 197 grant");
+                }
+                return;
+            }
+
+            // Use a 1.8s debounce when addr == 255 to filter Bluetooth HFP/RFCOMM transients,
+            // while keeping explicit native source switches (96 FM, 98 AM, 216 CD) responsive.
+            long delayMs = (audioAddress == 255) ? AUDIO_OFF_DEBOUNCE_MS : NATIVE_SOURCE_DEBOUNCE_MS;
 
             final Runnable switchTask = () -> {
                 audioSourceSwitchRunnable_ = null;
+                if (!isSessionActive_) {
+                    return;
+                }
                 if (isVoiceFocusProtected()) {
                     if (Log.isInfo()) Log.i(TAG, "Skipping delayed native-source switch (" + audioAddress + "): voice session active");
                     return;
+                }
+                if (modeMgrManager_ != null) {
+                    try {
+                        int liveAudio = modeMgrManager_.getModeMgrOnAudioAddr();
+                        if (liveAudio == targetIdx) {
+                            if (Log.isInfo()) {
+                                Log.i(TAG, "Skipping stale audio switch (" + audioAddress
+                                        + "): ModeMgr is already on " + targetIdx);
+                            }
+                            return;
+                        }
+                    } catch (Exception ignored) {}
                 }
                 if (hasAudioFocus_ || MediaStatusEvent.isMediaPlaying()) {
                     wasMediaPlayingBeforeSourceSwitch_ = MediaStatusEvent.isMediaPlaying();
@@ -1934,14 +2194,7 @@ public class HondaConnectManager {
                         Log.w(TAG, "Error notifying video-only status to ModeMgr", e);
                     }
 
-                    if (settings_.advanced.hondaImidEnabled()) {
-                        try {
-                            if (Log.isDebug()) Log.d(TAG, "audioAddress " + audioAddress + " (Native Source) -> setImidConnectStatus 0");
-                            modeMgrManager_.setImidConnectStatus(0);
-                        } catch (Exception e) {
-                            Log.w(TAG, "Error setting i-MID connect status to 0", e);
-                        }
-                    }
+                    setImidSafeZero();
                 }
             };
 

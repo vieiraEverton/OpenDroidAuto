@@ -128,7 +128,19 @@ public class ODAService extends Service implements IAndroidAutoEntityEventHandle
             if (device != null) {
                 if (Log.isVerbose()) Log.v(TAG, "aoap device available, start in usb mode");
                 try {
-                    if (device.open()) {
+                    boolean opened = device.open();
+                    if (!opened && !stopRequested_) {
+                        if (Log.isWarn()) Log.w(TAG, "First USB open failed; retrying after 250ms");
+                        try {
+                            Thread.sleep(250);
+                        } catch (InterruptedException ignored) {}
+                        LibUsbDevice refreshed = usbManager_.aoapDevice();
+                        if (refreshed != null) {
+                            device = refreshed;
+                            opened = device.open();
+                        }
+                    }
+                    if (opened) {
                         if (Log.isInfo()) Log.i(TAG, "device opened");
                         androidAutoEntity_ = AndroidAutoEntityFactory.create(this, device, surfaceView, keyHolder);
                         if (stopRequested_) {

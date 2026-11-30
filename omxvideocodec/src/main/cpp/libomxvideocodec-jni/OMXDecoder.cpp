@@ -1,5 +1,6 @@
 #include "OMXDecoder.h"
 #include <Log.h>
+#include <cerrno>
 #include <media/stagefright/MediaSource.h>
 #include <media/stagefright/OMXCodec.h>
 
@@ -39,6 +40,12 @@ status_t OMXDecoder::init(){
         uint32_t flags = OMXCodec::kHardwareCodecsOnly;
         decoder_ = OMXCodec::Create(client_->interface(), source_->getFormat(), false, source_,
                                     nullptr, flags, nativeWindow_);
+        if (decoder_ == nullptr) {
+            Log_e("OMXCodec::Create returned null");
+            status_ = -EINVAL;
+            client_->disconnect();
+            return status_;
+        }
         status_ = decoder_->start();
 
         if (Log::isInfo()) Log_i("decoder started %d", status_);
@@ -49,8 +56,10 @@ status_t OMXDecoder::init(){
 
 void OMXDecoder::stop(){
     if (Log::isInfo()) Log_i("stop decoder");
-    status_t ret = decoder_->stop();
-    if (Log::isDebug()) Log_d("stopped %d", ret);
+    if (decoder_ != nullptr) {
+        status_t ret = decoder_->stop();
+        if (Log::isDebug()) Log_d("stopped %d", ret);
+    }
     if (Log::isInfo()) Log_i("disconnect client");
     client_->disconnect();
     if (Log::isDebug()) Log_d("stopped");
@@ -78,7 +87,7 @@ status_t OMXDecoder::read(){
     if (Log::isVerbose()) Log_v("decoder read ret = %d", ret);
 
     if (ret == OK) {
-        if (videoBuffer->range_length() > 0) {
+        if (videoBuffer->range_length() > 0 && nativeWindow_.get() != nullptr) {
             if (Log::isVerbose()) Log_v("videobuffer length %d", videoBuffer->range_length());
             sp<MetaData> metaData = videoBuffer->meta_data();
             native_window_set_buffers_timestamp(nativeWindow_.get(),

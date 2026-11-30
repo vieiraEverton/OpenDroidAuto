@@ -37,6 +37,12 @@ public class UsbReceiver extends BroadcastReceiver {
             manager.onUsbDeviceDetected(intent.getParcelableExtra(UsbManager.EXTRA_DEVICE));
         } else if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(action)) {
             manager.onUsbDetached(intent.getParcelableExtra(UsbManager.EXTRA_DEVICE));
+            if (manager.aoapDevice() == null
+                    && Settings.instance() != null
+                    && Settings.instance().advanced.hondaIntegrationEnabled()
+                    && HondaConnectManager.instance() != null) {
+                HondaConnectManager.instance().cancelPendingBootLaunch();
+            }
         } else if (USBManager.ATTACH_AOAP_DEVICE.equals(action)) {
             boolean autoStart = Settings.instance() == null || Settings.instance().connectivity.autoStart();
             if (!autoStart) {
@@ -44,11 +50,17 @@ public class UsbReceiver extends BroadcastReceiver {
                 return;
             }
             if (!PlayerActivity.isActive()){
-                if (Log.isInfo()) Log.i(TAG, "auto-starting PlayerActivity on USB attach");
-                Intent startIntent = new Intent(context.getApplicationContext(), PlayerActivity.class);
-                startIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
-                startIntent.putExtra("mode", ODAService.MODE_USB);
-                context.getApplicationContext().startActivity(startIntent);
+                if (Settings.instance() != null
+                        && Settings.instance().advanced.hondaIntegrationEnabled()
+                        && HondaConnectManager.instance() != null) {
+                    HondaConnectManager.instance().launchPlayerWhenBootReady(context, ODAService.MODE_USB);
+                } else {
+                    if (Log.isInfo()) Log.i(TAG, "auto-starting PlayerActivity on USB attach");
+                    Intent startIntent = new Intent(context.getApplicationContext(), PlayerActivity.class);
+                    startIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+                    startIntent.putExtra("mode", ODAService.MODE_USB);
+                    context.getApplicationContext().startActivity(startIntent);
+                }
             }
         }
     }

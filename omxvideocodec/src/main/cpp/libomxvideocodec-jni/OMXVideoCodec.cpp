@@ -1,6 +1,7 @@
 #include "OMXVideoCodec.h"
 #include <Log.h>
 
+#include <cerrno>
 #include <unistd.h>
 #include <android/native_window.h>
 #include <android/native_window_jni.h>
@@ -28,6 +29,12 @@ OMXVideoCodec::~OMXVideoCodec() {
 }
 
 status_t OMXVideoCodec::init(int fps){
+    if (nativeWindow_.get() == nullptr || screenSize_.width <= 0 || screenSize_.height <= 0) {
+        Log_e("Cannot init OMXVideoCodec: invalid nativeWindow (%p) or size (%dx%d)",
+              nativeWindow_.get(), screenSize_.width, screenSize_.height);
+        return -EINVAL;
+    }
+
     fps_ = fps;
     if (Log::isInfo()) Log_i("FPS %d", fps_);
     // Create decoder thread and wait until ready
@@ -42,7 +49,7 @@ status_t OMXVideoCodec::init(int fps){
     codeclock.unlock();
     if (Log::isInfo()) Log_i("omxDecoderThread ready");
 
-    return omxDecoder_->getStatus();
+    return omxDecoder_ != nullptr ? omxDecoder_->getStatus() : -EINVAL;
 }
 
 void OMXVideoCodec::shutdown(){
@@ -52,16 +59,23 @@ void OMXVideoCodec::shutdown(){
         if (Log::isDebug()) Log_d("Stopping omxDecoderThread");
         decoderThreadQuitFlag_ = true;
 
-        if (Log::isDebug()) Log_d("Stop omxSource");
-        omxSource_->stop();
+        if (omxSource_ != nullptr) {
+            if (Log::isDebug()) Log_d("Stop omxSource");
+            omxSource_->stop();
+        }
 
         if (omxDecoderThread_.joinable()){
             if (Log::isDebug()) Log_d("joining decoder thread");
             omxDecoderThread_.join();
         }
 
+        decoderThreadInitialized_ = false;
+    }
+
+    if (nativeWindow_.get() != nullptr) {
         if (Log::isDebug()) Log_d("release native window");
         ANativeWindow_release(nativeWindow_.get());
+        nativeWindow_.clear();
     }
 
     if (Log::isInfo()) Log_i("all done");
