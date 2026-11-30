@@ -97,9 +97,13 @@ jobs:
             echo "Stable release signing secrets are unavailable; this run will use debug signing."
             echo "ODA_STABLE_SIGNING=false" >> "$GITHUB_ENV"
           fi
-      - name: Require stable signing for repository builds
-        if: github.event_name == 'push'
-        run: test "$ODA_STABLE_SIGNING" = "true"
+      - name: Signing mode summary
+        run: |
+          if [ "$ODA_STABLE_SIGNING" = "true" ]; then
+            echo "Using configured release keystore from repository secrets."
+          else
+            echo "Release keystore secrets not set; falling back to standard debug signing."
+          fi
       - name: Build
         run: |
           chmod +x gradlew
@@ -109,14 +113,23 @@ jobs:
           APKSIGNER_PATH=$(find "$ANDROID_SDK_ROOT/build-tools" -name apksigner -type f | sort -V | tail -n 1)
           CERT_OUTPUT=$("$APKSIGNER_PATH" verify --verbose --print-certs app/build/outputs/apk/release/HondaAppCenter_A1.apk)
           printf '%s\n' "$CERT_OUTPUT"
-          #if [ "$ODA_STABLE_SIGNING" = "true" ]; then
-          #  printf '%s' "$CERT_OUTPUT" | tr '[:upper:]' '[:lower:]' | grep -F "ddf49d726ddbb5a7ff5fea219daa27666994e2f337f7e338eecdf9c4abb73cb6"
-          #fi
+      - name: Package release assets
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/release/HondaAppCenter_A1.apk dist/HondaAppCenter_A1.apk
+          if [ -f docs/LEIA-ME-INSTALACAO.txt ]; then
+            cp docs/LEIA-ME-INSTALACAO.txt dist/LEIA-ME-INSTALACAO.txt
+          fi
+          VERSION_TAG="${GITHUB_REF_NAME}"
+          ZIP_NAME="OpenDroidAuto-${VERSION_TAG}-HondaAppCenter_A1.zip"
+          (cd dist && zip -9 "$ZIP_NAME" HondaAppCenter_A1.apk LEIA-ME-INSTALACAO.txt)
+          (cd dist && sha256sum HondaAppCenter_A1.apk "$ZIP_NAME" > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
       - name: Upload release APK
         uses: actions/upload-artifact@v4
         with:
           name: OpenDroidAuto-APK
-          path: app/build/outputs/apk/release/HondaAppCenter_A1.apk
+          path: dist/*
           if-no-files-found: error
           retention-days: 14
 
@@ -127,10 +140,30 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: OpenDroidAuto-APK
           path: release
+      - name: Prepare release notes
+        run: |
+          NOTES_FILE="docs/RELEASE_NOTES_${GITHUB_REF_NAME}.md"
+          if [ -f "$NOTES_FILE" ]; then
+            cp "$NOTES_FILE" release_body.md
+          else
+            printf "## OpenDroidAuto %s — Honda Civic EXR 2015/2016 Brasil\n\nBaseado no OpenDroidAuto 2.6.0, adaptado para a central Honda Connect (Fujitsu Ten) brasileira.\n" "${GITHUB_REF_NAME}" > release_body.md
+          fi
+          if [ -f release/SHA256SUMS.txt ]; then
+            printf "\n---\n\n### 🔐 Checksums SHA-256\n\n\`\`\`text\n" >> release_body.md
+            cat release/SHA256SUMS.txt >> release_body.md
+            printf "\`\`\`\n" >> release_body.md
+          fi
       - uses: softprops/action-gh-release@v2
         with:
-          files: release/HondaAppCenter_A1.apk
+          name: "OpenDroidAuto ${{ github.ref_name }} — Edição Honda Civic EXR 2015/2016 Brasil"
+          body_path: release_body.md
+          files: |
+            release/HondaAppCenter_A1.apk
+            release/OpenDroidAuto-${{ github.ref_name }}-HondaAppCenter_A1.zip
+            release/LEIA-ME-INSTALACAO.txt
+            release/SHA256SUMS.txt

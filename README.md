@@ -1,37 +1,53 @@
-# OpenDroidAuto
+# OpenDroidAuto — Edição Honda Civic EXR 2015/2016 Brasil 🇧🇷
 
-Android Auto receiver for legacy Android ARM32 head units, including Honda Connect units and compatible generic multimedia systems.
+Receptor **Android Auto** nativo para a central multimídia **Honda Connect 7" (Fujitsu Ten Display Audio)** do **Honda Civic EXR 2.0 2015/2016 Brasil** (SoC Nvidia Tegra 3 `armeabi-v7a`, Android 4.0.4 ICS API 15).
 
-Current version: **2.6.0**.
+Versão atual: **`2.6.0-civic-br`** *(baseada na versão [2.6.0](https://github.com/MaKi983/OpenDroidAuto/releases/tag/2.6.0) de Mike / [MaKi983](https://github.com/MaKi983))*.
 
-## Connection behavior
+📥 **Download direto para instalação via pendrive:** acesse a aba [**Releases**](https://github.com/vieiraEverton/OpenDroidAuto/releases) e baixe o arquivo `HondaAppCenter_A1.apk`.
 
-- USB is the primary path. When the phone reaches AOAP mode, use **START ANDROID AUTO** on the dashboard to begin the session.
-- If the USB stack becomes stale, use **RECOVER USB**. It closes the stale handle, rescans the bus and recreates the AOAP device without resetting the physical USB port.
-- Selecting **Exit** stops the session and keeps the dashboard open. The same cable can be used to press Start again.
-- Wi-Fi is optional. Enable it in settings only after the phone hotspot is already saved by Android on the head unit. The app uses the hotspot gateway on TCP port 5277 and reports failures for manual recovery.
-- The dashboard and Settings support a persistent light/dark selector. A fresh installation starts in light mode; Portuguese multimedia systems use Portuguese interface text and every other locale falls back to English.
-- Android controls USB permission. A non-rooted head unit can still show the system dialog on a first connection or after a device is disconnected; the app does not bypass that permission.
+---
 
-## Compatibility
+## 🚗 Principais Adaptações para o Civic Brasileiro
 
-- Android 4.x and `armeabi-v7a` remain the supported baseline.
-- Honda integration is used only when Fujitsu/Honda system services are present. Generic head units fall back to standard Android audio and input behavior.
-- Android Auto Wi-Fi Direct is not implemented. Use a saved phone hotspot.
+- **Integração Nativa com `Honda ModeMgr` & `StateMgr`:**
+  - Inicialização direta no canal `197` (Áudio + Vídeo Bluetooth) sem bloquear a *main thread* e sem áudio mudo na partida.
+  - Sincronização inteligente em partida a frio (*Cold Boot*), aguardando o término da `OpeningScreen` e do *resume* nativo da central antes de abrir a projeção.
+  - Isolamento de áudio durante interações de voz (impede que o rádio FM/AM vaze nos alto-falantes enquanto o Google Assistente / Gemini fala).
+  - Pausa automática da mídia ao alternar para fontes físicas do painel (`FM`, `AM`, `CD`) e retomada automática ao retornar para o Bluetooth, com debounce de `1.8s` otimizado para adaptadores **Wireless Android Auto (Dongle Wi-Fi USB)** e fila resiliente de `64` buffers.
+- **Comandos de Volante & Assistente de Voz (Gemini / Google Assistente):**
+  - Captura das teclas do volante estritamente quando o Android Auto está aberto, devolvendo o controle ao carro em segundo plano.
+  - Tecla **`TALK`** do volante dedicada ao Google Assistente / Gemini (suprimindo o `VoiceTag` nativo da Honda e prevenindo travamentos ALSA `EBUSY` no Tegra 3).
+  - Tecla **`SOURCE`** configurável entre *Play/Pause* instantâneo (padrão) ou troca nativa de fonte de áudio do veículo.
+- **Preservação Integral do Painel `I-MID` & Câmeras:**
+  - Mantém `setImidConnectStatus(0)` incondicionalmente para preservar computador de bordo, odômetro, metadados nativos, câmera de ré e **LaneWatch** sem tela preta.
+- **Widget 2x2 Honda Connect & Vídeo por Hardware (`OpenMAX IL`):**
+  - Widget dinâmico 2x2 com estética índigo translúcida nativa do Honda Connect e opção de *auto-start* ao conectar USB.
+  - Decodificação H.264 acelerada por hardware no Nvidia Tegra 3 com superfície validada antes da abertura do decoder.
 
-## Build
+---
 
-Install JDK 17, Android SDK platform 34, and NDK `17.2.4988734`, then run:
+## 💾 Instalação na Central Multimídia
+
+1. Formate um pendrive em **FAT32**.
+2. Copie o arquivo **`HondaAppCenter_A1.apk`** (disponível em [Releases](https://github.com/vieiraEverton/OpenDroidAuto/releases)) para a raiz do pendrive.
+3. Conecte o pendrive na porta USB do console central do Civic e instale o `HondaAppCenter_A1.apk` pelo instalador da central.
+4. Conecte seu smartphone via cabo USB ou utilize um **adaptador sem fio de Android Auto (dongle USB)** na porta USB da central.
+
+---
+
+## 🛠️ Compilação Local (Build)
+
+Requer **JDK 17**, Android SDK Platform 34 e **Android NDK r17c (`17.2.4988734`)**:
 
 ```sh
-./gradlew test
-./gradlew assembleDebugAndroidTest
+./gradlew testDebugUnitTest
 ./gradlew assembleRelease
 ```
 
-The APK is created at `app/build/outputs/apk/release/HondaAppCenter_A1.apk`.
+O APK otimizado com R8/ProGuard e `-O3` será gerado em `app/build/outputs/apk/release/HondaAppCenter_A1.apk`.
 
-For a production-signed APK, set these environment variables before the release build:
+Para assinar com uma keystore própria de release, defina as variáveis de ambiente (ou Secrets no GitHub Actions):
 
 ```text
 ODA_RELEASE_STORE_FILE
@@ -40,13 +56,10 @@ ODA_RELEASE_KEY_ALIAS
 ODA_RELEASE_KEY_PASSWORD
 ```
 
-Without them, the legacy debug-signing behavior is retained for local installation.
-GitHub Actions decodes `ODA_RELEASE_KEYSTORE_BASE64` and supplies the other three signing values from repository secrets. Keep an offline backup of the release keystore and password; losing them prevents future in-place APK updates.
+---
 
-## Diagnostics
+## 📜 Créditos e Licença
 
-The home dashboard reports permission, AOAP switching, connection and native error details. Enable external logs only when diagnosing a hardware problem; protocol logging can contain sensitive connection data.
-
-## License
-
-GPL-3.0. See [LICENSE](LICENSE).
+- Projeto base: **[MaKi983/OpenDroidAuto](https://github.com/MaKi983/OpenDroidAuto)** (v2.6.0).
+- Adaptação para Honda Civic EXR 2015/2016 Brasil: **[@vieiraEverton](https://github.com/vieiraEverton)**.
+- Distribuído sob licença **GPL-3.0**. Veja [LICENSE](LICENSE).

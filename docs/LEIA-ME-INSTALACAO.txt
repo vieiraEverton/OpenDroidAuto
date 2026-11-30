@@ -1,0 +1,32 @@
+========================================================================
+OpenDroidAuto 2.6.0-civic-br — Edicao Honda Civic EXR 2015/2016 Brasil
+Baseado no OpenDroidAuto 2.6.0 (por Mike / MaKi983)
+Repositorio: https://github.com/vieiraEverton/OpenDroidAuto
+========================================================================
+
+COMPATIBILIDADE:
+- Honda Civic EXR 2.0 2015/2016 Brasil (9a Geracao Facelift)
+- Central Multimidia: Honda Connect 7" (Fujitsu Ten Display Audio)
+- Processador / OS: Nvidia Tegra 3 (armeabi-v7a) / Android 4.0.4 (API 15)
+- Conexao: Cabo USB direto ou Adaptador Sem Fio (Wireless Android Auto USB)
+
+PASSO A PASSO DE INSTALACAO:
+1. Formate um pendrive USB em FAT32.
+2. Copie o arquivo "HondaAppCenter_A1.apk" para a raiz do pendrive
+   (IMPORTANTE: mantenha exatamente o nome HondaAppCenter_A1.apk).
+3. Insira o pendrive na porta USB do console do Civic.
+4. Na central Honda Connect, abra o instalador de aplicativos e instale
+   o arquivo HondaAppCenter_A1.apk.
+   * Observacao: se voce tinha o APK original de outro autor instalado,
+     remova a versao antiga antes da primeira instalacao desta edicao.
+5. Conecte o cabo USB do celular ou o dongle Wireless Android Auto na
+   porta USB do carro. O Android Auto abrira automaticamente!
+
+DESTAQUES DESTA VERSAO:
+- Inicializacao estavel em partida a frio (Cold Boot) sem tela preta
+- Audio direto no canal 197 + filtro contra quedas rapidas de Bluetooth
+- Suporte completo a Google Assistente / Gemini na tecla TALK do volante
+- Tecla SOURCE do volante com Play/Pause ou troca nativa de fonte (FM/CD)
+- Protecao total do painel superior I-MID e camera LaneWatch
+- Widget 2x2 nativo no estilo visual original do Honda Connect
+========================================================================
