@@ -17,7 +17,7 @@ android {
 
         externalNativeBuild {
             ndkBuild {
-                arguments "NDK_APPLICATION_MK=src/main/cpp/Application.mk", "NDK_OUT=${projectDir.path.replace('\\', '/')}/build/intermediates/cxx"
+                arguments "NDK_APPLICATION_MK=src/main/cpp/Application.mk"
                 abiFilters rootProject.ext.SupportedABIs.join(", ")
 //                targets  "common"
             }
