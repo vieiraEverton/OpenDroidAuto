@@ -58,7 +58,7 @@ public final class LibUsbDevice {
         if (Log.isDebug()) Log.d(TAG, "created device: " + manufacter + " - " + product + " - " + serial);
     }
 
-    public boolean open() {
+    public synchronized boolean open() {
         if (Log.isDebug()) Log.d(TAG, "open");
         if (usbConnection_ != null){
             if (Log.isWarn()) Log.w(TAG, "usbConnection already opened");
@@ -83,7 +83,7 @@ public final class LibUsbDevice {
         return false;
     }
 
-    public void close(){
+    public synchronized void close(){
         if (Log.isDebug()) Log.d(TAG, "closing connection");
         nativeClose();
         if (Log.isVerbose()) Log.v(TAG, "closed native");
@@ -95,7 +95,7 @@ public final class LibUsbDevice {
     }
 
     /** Resets the USB device after all endpoint transfers have been stopped. */
-    public boolean reset(){
+    public synchronized boolean reset(){
         if (usbConnection_ == null) {
             if (Log.isWarn()) Log.w(TAG, "cannot reset a closed USB connection");
             return false;

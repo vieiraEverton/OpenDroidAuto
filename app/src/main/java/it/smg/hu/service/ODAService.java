@@ -58,14 +58,17 @@ public class ODAService extends Service implements IAndroidAutoEntityEventHandle
     private  USBManager usbManager_;
     private  WIFIManager wifiManager_;
 
+    private final Object sessionLock_ = new Object();
     private Thread startThread_;
+    private boolean starting_;
+    private int sessionGeneration_;
 
     private Handler mainHandler_;
 
     private volatile boolean isRunning_;
     private volatile boolean stopRequested_;
     private volatile boolean shutdownRequested_;
-    private String currentMode_;
+    private volatile String currentMode_;
 
     private final Runnable shutdownTimeout_ = new Runnable() {
         @Override
@@ -106,18 +109,15 @@ public class ODAService extends Service implements IAndroidAutoEntityEventHandle
     }
 
     public void startUsb(SurfaceView surfaceView, InputDevice.OnKeyHolder keyHolder){
-        if (!canStartSession()) {
+        final int generation = beginStartSession(MODE_USB);
+        if (generation < 0) {
             return;
         }
-        currentMode_ = MODE_USB;
-        stopRequested_ = false;
         ConnectionManager.instance().connecting(MODE_USB, getString(R.string.connection_usb_connecting));
-        startThread_ = new Thread(() -> {
-            Looper.prepare();
-
+        launchStartThread(generation, () -> {
             LibUsbDevice device = usbManager_.aoapDevice();
             if (device == null) {
-                for (int i = 0; i < 10 && device == null && !stopRequested_; i++) {
+                for (int i = 0; i < 10 && device == null && !isStartAborted(generation); i++) {
                     try {
                         Thread.sleep(200);
                     } catch (InterruptedException ignored) {}
@@ -125,78 +125,87 @@ public class ODAService extends Service implements IAndroidAutoEntityEventHandle
                 }
             }
 
+            if (isStartAborted(generation)) {
+                return;
+            }
+
             if (device != null) {
                 if (Log.isVerbose()) Log.v(TAG, "aoap device available, start in usb mode");
+                boolean opened = false;
                 try {
-                    boolean opened = device.open();
-                    if (!opened && !stopRequested_) {
+                    opened = device.open();
+                    if (!opened && !isStartAborted(generation)) {
                         if (Log.isWarn()) Log.w(TAG, "First USB open failed; retrying after 250ms");
                         try {
                             Thread.sleep(250);
                         } catch (InterruptedException ignored) {}
-                        LibUsbDevice refreshed = usbManager_.aoapDevice();
-                        if (refreshed != null) {
-                            device = refreshed;
-                            opened = device.open();
+                        if (!isStartAborted(generation)) {
+                            LibUsbDevice refreshed = usbManager_.aoapDevice();
+                            if (refreshed != null) {
+                                device = refreshed;
+                                opened = device.open();
+                            }
                         }
+                    }
+                    if (isStartAborted(generation)) {
+                        if (opened) {
+                            device.close();
+                        }
+                        return;
                     }
                     if (opened) {
                         if (Log.isInfo()) Log.i(TAG, "device opened");
-                        androidAutoEntity_ = AndroidAutoEntityFactory.create(this, device, surfaceView, keyHolder);
-                        if (stopRequested_) {
-                            androidAutoEntity_.delete();
-                            androidAutoEntity_ = null;
+                        AndroidAutoEntity entity = AndroidAutoEntityFactory.create(this, device, surfaceView, keyHolder);
+                        if (!activateEntity(generation, entity, getString(R.string.connection_usb_active))) {
+                            device.close();
                             return;
                         }
-                        androidAutoEntity_.start(this);
-                        isRunning_ = true;
-                        ConnectionManager.instance().active(getString(R.string.connection_usb_active));
                     } else {
                         Log.e(TAG, "Error in open usb device");
-                        onAndroidAutoQuitOnError("USB OPEN DEVICE", -1);
+                        runIfStartActive(generation, () -> onAndroidAutoQuitOnError("USB OPEN DEVICE", -1));
                         return;
                     }
                 } catch (Exception e){
+                    if (opened) {
+                        device.close();
+                    }
                     Log.e(TAG, "error", e);
-                    onAndroidAutoQuitOnError("USB GENERIC ERROR", -1);
-//                    onAndroidAutoQuit();
+                    runIfStartActive(generation, () -> onAndroidAutoQuitOnError("USB GENERIC ERROR", -1));
                     return;
                 }
             } else {
-                ConnectionManager.instance().failed(getString(R.string.connection_usb_unavailable));
-                stop();
+                runIfStartActive(generation, () -> {
+                    ConnectionManager.instance().failed(getString(R.string.connection_usb_unavailable));
+                    stop();
+                });
             }
             if (Log.isInfo()) Log.i(TAG, "start usb thead completed");
         });
-        startThread_.start();
     }
 
     public void startWifi(SurfaceView surfaceView, InputDevice.OnKeyHolder keyHolder){
-        if (!canStartSession()) {
+        final int generation = beginStartSession(MODE_WIFI);
+        if (generation < 0) {
             return;
         }
-        currentMode_ = MODE_WIFI;
-        stopRequested_ = false;
         ConnectionManager.instance().connecting(MODE_WIFI, getString(R.string.connection_wifi_connecting));
-        startThread_ = new Thread(() -> {
-            Looper.prepare();
-
+        launchStartThread(generation, () -> {
             String ipAddress = wifiManager_.getIpAddress();
             try {
                 if (ipAddress != null) {
-//                    if (Log.isInfo()) Log.i(TAG, "Connect to ip " + ipAddress);
                     TCPEndpoint tcpEndpoint = new TCPEndpoint(ipAddress);
-                    androidAutoEntity_ = AndroidAutoEntityFactory.create(this, tcpEndpoint, surfaceView, keyHolder);
-                    if (stopRequested_) {
-                        androidAutoEntity_.delete();
-                        androidAutoEntity_ = null;
+                    if (isStartAborted(generation)) {
                         return;
                     }
-                    androidAutoEntity_.start(this);
-                    isRunning_ = true;
-                    ConnectionManager.instance().active(getString(R.string.connection_wifi_active));
+                    AndroidAutoEntity entity = AndroidAutoEntityFactory.create(this, tcpEndpoint, surfaceView, keyHolder);
+                    if (!activateEntity(generation, entity, getString(R.string.connection_wifi_active))) {
+                        return;
+                    }
                 } else {
-                    ConnectionManager.instance().failed(getString(R.string.connection_wifi_gateway_error));
+                    runIfStartActive(generation, () -> {
+                        ConnectionManager.instance().failed(getString(R.string.connection_wifi_gateway_error));
+                        stop();
+                    });
                 }
                 if (Log.isInfo()) Log.i(TAG, "start wifi thead completed");
             } catch (TCPConnectException e){
@@ -206,12 +215,107 @@ public class ODAService extends Service implements IAndroidAutoEntityEventHandle
                 // closes within a second either way, which otherwise looks
                 // exactly like the app crashing.
                 String reason = getString(R.string.connection_wifi_endpoint_error, ipAddress);
-                ConnectionManager.instance().failed(reason);
-                notifyUser(reason);
-                stop();
+                runIfStartActive(generation, () -> {
+                    ConnectionManager.instance().failed(reason);
+                    notifyUser(reason);
+                    stop();
+                });
+            } catch (Exception e) {
+                Log.e(TAG, "Wi-Fi start error", e);
+                runIfStartActive(generation, () -> onAndroidAutoQuitOnError("WIFI GENERIC ERROR", -1));
             }
         });
-        startThread_.start();
+    }
+
+    private int beginStartSession(String mode) {
+        synchronized (sessionLock_) {
+            if (isRunning_ || androidAutoEntity_ != null || stopping_.get() || starting_) {
+                if (Log.isWarn()) Log.w(TAG, "start ignored: previous session still starting, active, or shutting down");
+                return -1;
+            }
+            starting_ = true;
+            stopRequested_ = false;
+            currentMode_ = mode;
+            return ++sessionGeneration_;
+        }
+    }
+
+    private boolean isStartAborted(int generation) {
+        synchronized (sessionLock_) {
+            return stopRequested_ || generation != sessionGeneration_;
+        }
+    }
+
+    private void launchStartThread(int generation, Runnable task) {
+        Thread worker = new Thread(() -> {
+            Looper.prepare();
+            try {
+                task.run();
+            } finally {
+                finishStartAttempt(Thread.currentThread());
+            }
+        }, "ODA-start-" + generation);
+        synchronized (sessionLock_) {
+            startThread_ = worker;
+        }
+        try {
+            worker.start();
+        } catch (Throwable t) {
+            finishStartAttempt(worker);
+            throw t;
+        }
+    }
+
+    private void finishStartAttempt(Thread worker) {
+        synchronized (sessionLock_) {
+            if (startThread_ == worker) {
+                starting_ = false;
+                startThread_ = null;
+            }
+        }
+    }
+
+    private boolean activateEntity(int generation, AndroidAutoEntity entity, String activeMessage) {
+        if (isStartAborted(generation)) {
+            entity.delete();
+            return false;
+        }
+        entity.start(this);
+        boolean aborted;
+        synchronized (sessionLock_) {
+            aborted = stopRequested_ || generation != sessionGeneration_;
+            if (!aborted) {
+                androidAutoEntity_ = entity;
+                isRunning_ = true;
+            }
+        }
+        if (aborted) {
+            try {
+                entity.stop();
+            } catch (Throwable t) {
+                Log.e(TAG, "error stopping aborted Android Auto entity", t);
+            }
+            try {
+                entity.delete();
+            } catch (Throwable t) {
+                Log.e(TAG, "error deleting aborted Android Auto entity", t);
+            }
+            return false;
+        }
+        ConnectionManager.instance().active(activeMessage);
+        return true;
+    }
+
+    private void runIfStartActive(int generation, Runnable action) {
+        if (isStartAborted(generation)) {
+            return;
+        }
+        runNativeQuitOnMainThread(() -> {
+            if (isStartAborted(generation)) {
+                return;
+            }
+            action.run();
+        });
     }
 
     public void shutdown(){
@@ -253,21 +357,15 @@ public class ODAService extends Service implements IAndroidAutoEntityEventHandle
         return isRunning_ && androidAutoEntity_ != null;
     }
 
-    /**
-     * Whether a new projection session may be started right now. A session that
-     * is still running, or one whose native teardown has not finished yet, must
-     * be left alone.
-     */
-    private boolean canStartSession(){
-        if (isRunning_ || androidAutoEntity_ != null || stopping_.get()) {
-            if (Log.isWarn()) Log.w(TAG, "start ignored: previous session still active or shutting down");
-            return false;
-        }
-        return true;
-    }
-
     public void stop(){
-        stopRequested_ = true;
+        Thread pendingStartThread;
+        synchronized (sessionLock_) {
+            stopRequested_ = true;
+            pendingStartThread = startThread_;
+        }
+        if (pendingStartThread != null && pendingStartThread != Thread.currentThread()) {
+            pendingStartThread.interrupt();
+        }
         if (mainHandler_ != null) {
             mainHandler_.removeCallbacks(shutdownTimeout_);
         }
@@ -343,9 +441,10 @@ public class ODAService extends Service implements IAndroidAutoEntityEventHandle
         } finally {
             // Cleared unconditionally so a failed teardown cannot wedge the
             // service into a state where no further session can be started.
-            androidAutoEntity_ = null;
-            startThread_ = null;
-            currentMode_ = null;
+            synchronized (sessionLock_) {
+                androidAutoEntity_ = null;
+                currentMode_ = null;
+            }
             shutdownRequested_ = false;
             stopping_.set(false);
             it.smg.hu.widget.AndroidAutoWidget.updateAll(this, false);
@@ -403,9 +502,11 @@ public class ODAService extends Service implements IAndroidAutoEntityEventHandle
     @Override
     public void onAndroidAutoQuitOnError(String error, int nativeErrorCode){
         runNativeQuitOnMainThread(() -> {
-            if (shutdownRequested_) {
-                if (Log.isInfo()) Log.i(TAG, "transport closed while graceful shutdown was pending");
-                ConnectionManager.instance().userExited(getString(R.string.connection_user_stopped));
+            if (shutdownRequested_ || stopRequested_) {
+                if (Log.isInfo()) Log.i(TAG, "transport closed while shutdown/stop was pending");
+                if (shutdownRequested_) {
+                    ConnectionManager.instance().userExited(getString(R.string.connection_user_stopped));
+                }
                 stop();
                 return;
             }

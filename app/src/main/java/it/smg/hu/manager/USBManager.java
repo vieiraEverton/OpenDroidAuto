@@ -45,6 +45,7 @@ public class USBManager {
     public static final String ATTACH_AOAP_DEVICE = "it.smg.hu.ATTACH_AOAP_DEVICE";
 
     private static final String TAG = "USBManager";
+    private static final long RESET_REENUMERATION_COOLDOWN_MS = 700L;
 
     private final Context ctx_;
     private final UsbManager usbManager_;
@@ -56,6 +57,8 @@ public class USBManager {
     private int attachedDeviceId_ = -1;
     private int pendingPermissionDeviceId_ = -1;
     private int aoapSourceDeviceId_ = -1;
+    private int recentlyResetDeviceId_ = -1;
+    private long lastResetAtMs_ = 0L;
     private int aoapOperationId_;
     private boolean aoapSwitching_;
     private final LocalBroadcastManager localBroadcastManager_;
@@ -187,6 +190,9 @@ public class USBManager {
         boolean activeDeviceDetached = false;
         synchronized (deviceLock_) {
             int deviceId = device.getDeviceId();
+            if (recentlyResetDeviceId_ == deviceId) {
+                recentlyResetDeviceId_ = -1;
+            }
             if (pendingPermissionDeviceId_ == deviceId) {
                 pendingPermissionDeviceId_ = -1;
             }
@@ -375,11 +381,27 @@ public class USBManager {
 
     private UsbDevice findPermittedAoapDevice() {
         for (UsbDevice device : usbManager_.getDeviceList().values()) {
-            if (usbManager_.hasPermission(device) && checkAOAPDevice(device)) {
+            if (!isRecentlyResetDevice(device) && usbManager_.hasPermission(device) && checkAOAPDevice(device)) {
                 return device;
             }
         }
         return null;
+    }
+
+    private boolean isRecentlyResetDevice(UsbDevice device) {
+        if (device == null) {
+            return false;
+        }
+        synchronized (deviceLock_) {
+            if (recentlyResetDeviceId_ == -1 || recentlyResetDeviceId_ != device.getDeviceId()) {
+                return false;
+            }
+            if (SystemClock.elapsedRealtime() - lastResetAtMs_ >= RESET_REENUMERATION_COOLDOWN_MS) {
+                recentlyResetDeviceId_ = -1;
+                return false;
+            }
+            return true;
+        }
     }
 
     private boolean isAoapOperationCurrent(int operationId) {
@@ -417,10 +439,23 @@ public class USBManager {
         if (sessionDevice == null) {
             return;
         }
+        UsbDevice original = sessionDevice.originalDevice();
+        synchronized (deviceLock_) {
+            if (original != null) {
+                recentlyResetDeviceId_ = original.getDeviceId();
+                lastResetAtMs_ = SystemClock.elapsedRealtime();
+            }
+        }
         try {
             sessionDevice.reset();
         } catch (Throwable error) {
             Log.e(TAG, "Error resetting completed USB session", error);
+        } finally {
+            synchronized (deviceLock_) {
+                if (original != null && recentlyResetDeviceId_ == original.getDeviceId()) {
+                    lastResetAtMs_ = SystemClock.elapsedRealtime();
+                }
+            }
         }
     }
 
@@ -453,6 +488,7 @@ public class USBManager {
             closeUsbDeviceLocked();
             lastDevice_ = null;
             pendingPermissionDeviceId_ = -1;
+            recentlyResetDeviceId_ = -1;
         }
 
         UsbDevice fallbackDevice = null;
@@ -487,13 +523,16 @@ public class USBManager {
         }
 
         UsbDevice previous = lastDevice_ == null ? null : findDeviceById(lastDevice_.getDeviceId());
-        if (previous != null && usbManager_.hasPermission(previous)) {
+        if (previous != null && !isRecentlyResetDevice(previous) && usbManager_.hasPermission(previous)) {
             handleUsbAttached(previous);
             return true;
         }
 
         UsbDevice onlyDevice = null;
         for (UsbDevice device : usbManager_.getDeviceList().values()) {
+            if (isRecentlyResetDevice(device)) {
+                continue;
+            }
             if (!UsbAccessoryIds.isAoap(device.getVendorId(), device.getProductId())
                     && !UsbAccessoryIds.maybeSupportsAoap(device)) {
                 continue;
