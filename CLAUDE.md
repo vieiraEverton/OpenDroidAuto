@@ -10,21 +10,21 @@ Note: The vehicle setup uses a wireless Android Auto adapter (Wi-Fi dongle) plug
 
 The codebase is ~97% C++ (Android Auto protocol implementation) with thin Java wrappers, targeting armeabi-v7a (32-bit ARM) only.
 
+## Critical Performance Mandate (Tegra 3 / Dalvik / API 15)
+
+Read [`AGENTS.md`](file:///home/everton/Projects/Everton/OpenDroidAuto/AGENTS.md) before making any changes. The target Honda Connect head unit (Fujitsu Ten Display Audio) runs on an **Nvidia Tegra 3 (Cortex-A9 @ 1.2 GHz, 32-bit `armeabi-v7a`)** with **Android 4.0.4 Dalvik VM**, only ~17 MB free RAM, and a strict **`48 MB` per-app heap limit (`dalvik.vm.heapgrowthlimit=48m`)**. Every change and APK **MUST** be extremely optimized by default without the user needing to ask:
+- Zero object allocations in hot paths (video decode, audio PCM, touch/key dispatch) to avoid 20–45 ms stop-the-world Dalvik GC pauses.
+- Never sleep or block (`Thread.sleep`, `SystemClock.sleep`, `waitForCond`) on the Main UI Thread.
+- Respect ARMv7 weak memory ordering (`volatile`/`AtomicBoolean` in Java, `std::atomic` acquire/release + Boost.Asio `strand_->dispatch` in C++).
+- Always build release APKs with **JDK 17** (`JAVA_HOME=/home/everton/.jdks/jdk-17.0.21+9`), NDK r17c (`-O3`, isolated `NDK_OUT`), and R8 minification.
+
 ## Build Commands
 
 ```bash
-# Build the common library first (required before assembleRelease)
-./gradlew :common:assemble
-
-# Build the full release APK
-./gradlew assembleRelease
+# Run unit tests and build the optimized release APK (JDK 17 required)
+JAVA_HOME=/home/everton/.jdks/jdk-17.0.21+9 ./gradlew testDebugUnitTest assembleRelease
 # Output: app/build/outputs/apk/release/HondaAppCenter_A1.apk
-
-# Build debug APK
-./gradlew assembleDebug
 ```
-
-There are no automated tests to run — the test configuration is minimal and targets the legacy API 15 environment.
 
 **NDK requirement**: NDK version 17.2.4988734 must be installed. The build will fail with other NDK versions due to C++ compatibility constraints. Set `ANDROID_NDK_HOME` to this specific version.
 
