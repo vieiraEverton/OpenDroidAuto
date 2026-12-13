@@ -8,12 +8,15 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.ServiceConnection;
 import android.os.Bundle;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.view.KeyEvent;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.Window;
 import android.view.WindowManager;
 
@@ -46,6 +49,18 @@ public class PlayerActivity extends Activity implements ServiceConnection, Surfa
     private boolean isRunning_ = false;
     private boolean isServiceBound_ = false;
     private long lastResumeTimeMs_ = 0L;
+    private boolean backLongPressHandled_ = false;
+    private final Handler mainHandler_ = new Handler(Looper.getMainLooper());
+    private final Runnable backLongPressRunnable_ = new Runnable() {
+        @Override
+        public void run() {
+            if (!backLongPressHandled_ && isActive_) {
+                backLongPressHandled_ = true;
+                if (Log.isInfo()) Log.i(TAG, "Back button hold timeout -> exiting session");
+                exitSession();
+            }
+        }
+    };
 
     private static boolean isActive_;
     private static PlayerActivity instance_;
@@ -121,9 +136,12 @@ public class PlayerActivity extends Activity implements ServiceConnection, Surfa
     @Override
     public boolean onKeyLongPress(int keyCode, KeyEvent event) {
         if (keyCode == KeyEvent.KEYCODE_BACK) {
-            if (Log.isInfo()) Log.i(TAG, "Back button long pressed -> exiting session");
-
-            exitSession();
+            mainHandler_.removeCallbacks(backLongPressRunnable_);
+            if (!backLongPressHandled_) {
+                backLongPressHandled_ = true;
+                if (Log.isInfo()) Log.i(TAG, "Back button long pressed -> exiting session");
+                exitSession();
+            }
             return true;
         }
         return super.onKeyLongPress(keyCode, event);
@@ -197,6 +215,8 @@ public class PlayerActivity extends Activity implements ServiceConnection, Surfa
             localBroadcastManager_.unregisterReceiver(localReceiver_);
             localReceiver_ = null;
         }
+        mainHandler_.removeCallbacks(backLongPressRunnable_);
+        backLongPressHandled_ = false;
         isActive_ = false;
     }
 
@@ -206,7 +226,11 @@ public class PlayerActivity extends Activity implements ServiceConnection, Surfa
 
         if (event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
             if (event.getRepeatCount() == 0) {
+                backLongPressHandled_ = false;
                 event.startTracking();
+                long timeoutMs = Math.max(500L, ViewConfiguration.getLongPressTimeout());
+                mainHandler_.removeCallbacks(backLongPressRunnable_);
+                mainHandler_.postDelayed(backLongPressRunnable_, timeoutMs);
             }
             return true;
         }
@@ -223,7 +247,8 @@ public class PlayerActivity extends Activity implements ServiceConnection, Surfa
         if (Log.isDebug()) Log.d(TAG, "onKeyUp: " + keyCode);
 
         if (event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
-            if (event.isTracking() && !event.isCanceled()) {
+            mainHandler_.removeCallbacks(backLongPressRunnable_);
+            if (!backLongPressHandled_ && !event.isCanceled()) {
                 if (isBackButtonNavEnabled() && InputDevice.sendButtonPress(KeyEvent.KEYCODE_BACK)) {
                     if (Log.isInfo()) Log.i(TAG, "Back button short pressed -> sent BACK to Android Auto");
                 } else {
@@ -231,6 +256,7 @@ public class PlayerActivity extends Activity implements ServiceConnection, Surfa
                     exitSession();
                 }
             }
+            backLongPressHandled_ = false;
             return true;
         }
 
@@ -251,6 +277,7 @@ public class PlayerActivity extends Activity implements ServiceConnection, Surfa
     protected void onDestroy() {
         super.onDestroy();
         if (Log.isDebug()) Log.d(TAG, "onDestroy");
+        mainHandler_.removeCallbacks(backLongPressRunnable_);
         if (stopReceiver_ != null) {
             localBroadcastManager_.unregisterReceiver(stopReceiver_);
             stopReceiver_ = null;
@@ -287,7 +314,11 @@ public class PlayerActivity extends Activity implements ServiceConnection, Surfa
     public void surfaceCreated(SurfaceHolder holder) {}
 
     @Override
-    public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {}
+    public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+        if (isActive_ && width > 0 && height > 0 && odaService_ != null && odaService_.isSessionRunning()) {
+            odaService_.gainFocus();
+        }
+    }
 
     @Override
     public void surfaceDestroyed(SurfaceHolder holder) {

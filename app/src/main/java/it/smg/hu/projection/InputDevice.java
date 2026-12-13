@@ -24,6 +24,7 @@ import it.smg.libs.common.Log;
 
 public class InputDevice extends it.smg.libs.aasdk.projection.InputDevice implements View.OnTouchListener, View.OnKeyListener {
     private static final String TAG = "InputDevice";
+    private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
 
     private static volatile InputDevice sInstance_ = null;
 
@@ -37,10 +38,10 @@ public class InputDevice extends it.smg.libs.aasdk.projection.InputDevice implem
             try {
                 if (Log.isInfo()) Log.i(TAG, "sendButtonPress -> sending keycode " + buttonCode);
                 dev.sendButtonEvent(0, buttonCode); // ACTION_DOWN
-                new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                MAIN_HANDLER.postDelayed(() -> {
                     try {
-                        if (sInstance_ != null) {
-                            sInstance_.sendButtonEvent(1, buttonCode); // ACTION_UP
+                        if (sInstance_ == dev) {
+                            dev.sendButtonEvent(1, buttonCode); // ACTION_UP
                         }
                     } catch (Exception ignored) {}
                 }, 50);
@@ -58,10 +59,10 @@ public class InputDevice extends it.smg.libs.aasdk.projection.InputDevice implem
             try {
                 if (Log.isDebug()) Log.d(TAG, "sendMediaPause -> sending keycode 127 (PAUSE)");
                 dev.sendButtonEvent(0, 127); // ACTION_DOWN
-                new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                MAIN_HANDLER.postDelayed(() -> {
                     try {
-                        if (sInstance_ != null) {
-                            sInstance_.sendButtonEvent(1, 127); // ACTION_UP
+                        if (sInstance_ == dev) {
+                            dev.sendButtonEvent(1, 127); // ACTION_UP
                         }
                     } catch (Exception ignored) {}
                 }, 50);
@@ -77,10 +78,10 @@ public class InputDevice extends it.smg.libs.aasdk.projection.InputDevice implem
             try {
                 if (Log.isDebug()) Log.d(TAG, "sendMediaPlay -> sending keycode 126 (PLAY)");
                 dev.sendButtonEvent(0, 126); // ACTION_DOWN
-                new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                MAIN_HANDLER.postDelayed(() -> {
                     try {
-                        if (sInstance_ != null) {
-                            sInstance_.sendButtonEvent(1, 126); // ACTION_UP
+                        if (sInstance_ == dev) {
+                            dev.sendButtonEvent(1, 126); // ACTION_UP
                         }
                     } catch (Exception ignored) {}
                 }, 50);

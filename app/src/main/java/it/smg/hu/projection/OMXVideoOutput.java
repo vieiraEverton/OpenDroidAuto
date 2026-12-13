@@ -1,5 +1,6 @@
 package it.smg.hu.projection;
 
+import android.os.Looper;
 import android.os.SystemClock;
 import android.view.Surface;
 import android.view.SurfaceView;
@@ -17,11 +18,12 @@ public class OMXVideoOutput extends VideoOutput /*implements Runnable*/ {
     private static final long SURFACE_READY_TIMEOUT_MS = 3000L;
     private static final long SURFACE_POLL_INTERVAL_MS = 50L;
 
-    // write() runs on a native io_service thread while stop() comes from the
-    // session teardown on another thread, so every field they share has to be
-    // published safely - otherwise the writer can still see running_ == true and
-    // reach into a codec that has already been shut down.
+    // write() runs on a native io_service thread while init()/stop() come from
+    // session setup, UI focus callbacks, and teardown, so shared codec state is
+    // published via volatiles and lifecycle transitions are serialized by codecLock_.
+    private final Object codecLock_ = new Object();
     private volatile OMXVideoCodec videoCodec_;
+    private Surface activeSurface_;
 
     private int frameSize_;
     private volatile boolean configured_;
@@ -68,10 +70,21 @@ public class OMXVideoOutput extends VideoOutput /*implements Runnable*/ {
         int width = surfaceView_.getWidth();
         int height = surfaceView_.getHeight();
 
+        // Fast idempotent check: if OMX is already decoding onto this exact valid
+        // hardware Surface, do not allocate a duplicate Tegra 3 OMX decoder (-22).
+        synchronized (codecLock_) {
+            if (running_ && configured_ && videoCodec_ != null
+                    && surface != null && surface.isValid() && activeSurface_ == surface) {
+                return true;
+            }
+        }
+
         // On cold boot, WindowManager can take 1-3s to lay out PlayerActivity while the
-        // wireless dongle completes AOAP/SSL in <500ms. Wait on this worker thread until
-        // the hardware Surface is valid and has non-zero dimensions before starting OMX.
-        if (surface == null || !surface.isValid() || width <= 0 || height <= 0) {
+        // wireless dongle completes AOAP/SSL in <500ms. Poll ONLY on worker threads:
+        // sleeping on the main UI thread would block WindowManager from creating the
+        // SurfaceView in the first place (surfaceChanged() will complete gainFocus()).
+        boolean onMainThread = (Looper.myLooper() == Looper.getMainLooper());
+        if (!onMainThread && (surface == null || !surface.isValid() || width <= 0 || height <= 0)) {
             long deadline = SystemClock.elapsedRealtime() + SURFACE_READY_TIMEOUT_MS;
             if (Log.isInfo()) {
                 Log.i(TAG, "Waiting for SurfaceView layout (valid="
@@ -89,27 +102,49 @@ public class OMXVideoOutput extends VideoOutput /*implements Runnable*/ {
         }
 
         if (stopping_ || surface == null || !surface.isValid() || width <= 0 || height <= 0) {
-            Log.w(TAG, "SurfaceView not ready for OMX init (stopping=" + stopping_
-                    + ", valid=" + (surface != null && surface.isValid())
-                    + ", size=" + width + "x" + height + ")");
+            if (Log.isWarn()) {
+                Log.w(TAG, "SurfaceView not ready for OMX init (onMain=" + onMainThread
+                        + ", stopping=" + stopping_
+                        + ", valid=" + (surface != null && surface.isValid())
+                        + ", size=" + width + "x" + height + ")");
+            }
             return false;
         }
 
-        OMXVideoCodec codec = new OMXVideoCodec(fps_);
-        codec.setSurface(surface, width, height);
-        if (!codec.init()) {
-            Log.e(TAG, "OMXVideoCodec.init() failed");
-            codec.shutdown();
-            return false;
+        synchronized (codecLock_) {
+            if (stopping_) {
+                return false;
+            }
+            if (running_ && configured_ && videoCodec_ != null && activeSurface_ == surface && surface.isValid()) {
+                return true;
+            }
+            // Clean up any stale decoder bound to a previous Surface before allocating a new one.
+            if (videoCodec_ != null) {
+                OMXVideoCodec stale = videoCodec_;
+                videoCodec_ = null;
+                activeSurface_ = null;
+                running_ = false;
+                configured_ = false;
+                stale.shutdown();
+            }
+
+            OMXVideoCodec codec = new OMXVideoCodec(fps_);
+            codec.setSurface(surface, width, height);
+            if (!codec.init()) {
+                Log.e(TAG, "OMXVideoCodec.init() failed");
+                codec.shutdown();
+                return false;
+            }
+            if (stopping_) {
+                codec.shutdown();
+                return false;
+            }
+            activeSurface_ = surface;
+            videoCodec_ = codec;
+            configured_ = true;
+            running_ = true;
+            return true;
         }
-        if (stopping_) {
-            codec.shutdown();
-            return false;
-        }
-        videoCodec_ = codec;
-        configured_ = true;
-        running_ = true;
-        return true;
     }
 
     @Keep
@@ -131,14 +166,16 @@ public class OMXVideoOutput extends VideoOutput /*implements Runnable*/ {
     public void stop() {
         if(Log.isInfo()) Log.i(TAG, "stop");
         stopping_ = true;
-        if (running_) {
+        OMXVideoCodec codecToStop = null;
+        synchronized (codecLock_) {
             running_ = false;
             configured_ = false;
-            OMXVideoCodec videoCodec = videoCodec_;
+            activeSurface_ = null;
+            codecToStop = videoCodec_;
             videoCodec_ = null;
-            if (videoCodec != null) {
-                videoCodec.shutdown();
-            }
+        }
+        if (codecToStop != null) {
+            codecToStop.shutdown();
             if(Log.isInfo()) Log.i(TAG, "deleted");
         }
     }

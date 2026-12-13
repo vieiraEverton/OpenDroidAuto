@@ -52,6 +52,27 @@ bool VideoService::isChannelReady() const
             && channelReady_.load(std::memory_order_acquire);
 }
 
+void VideoService::requestVideoFocus(bool focused)
+{
+    if (!isChannelReady()) {
+        if (Log::isInfo()) Log_i("Ignoring local video focus change (%d) before channel setup completes", focused ? 1 : 0);
+        return;
+    }
+    if (!strand_) {
+        return;
+    }
+    strand_->dispatch([this, self = this->shared_from_this(), focused]() {
+        if (!isChannelReady()) {
+            return;
+        }
+        if (focused) {
+            this->sendVideoFocusIndication();
+        } else {
+            this->sendVideoFocusReleaseIndication();
+        }
+    });
+}
+
 void VideoService::onChannelOpenRequest(const aasdk::proto::messages::ChannelOpenRequest& request)
 {
     if(Log::isVerbose() && Log::logProtocol()) Log_v("onChannelOpenRequest: %s", request.Utf8DebugString().c_str());

@@ -61,8 +61,9 @@ public class VideoService implements IService {
             if (Log.isInfo()) Log.i(TAG, "gainFocus ignored: video channel not ready yet");
             return;
         }
-        videoOutput_.init();
-        nativeGainFocus();
+        if (videoOutput_.init()) {
+            nativeGainFocus();
+        }
     }
 
     static {

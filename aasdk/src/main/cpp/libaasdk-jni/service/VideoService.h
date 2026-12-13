@@ -31,6 +31,7 @@ public:
     void onAVMediaIndication(const aasdk::common::DataConstBuffer& buffer) override;
     void onVideoFocusRequest(const aasdk::proto::messages::VideoFocusRequest& request) override;
     void onChannelError(const aasdk::error::Error& e) override;
+    void requestVideoFocus(bool focused);
     bool isChannelReady() const;
 
 private:

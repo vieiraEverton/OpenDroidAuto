@@ -1,6 +1,7 @@
 package it.smg.hu.config;
 
 import android.os.Environment;
+import android.os.SystemClock;
 import android.util.Log;
 
 import java.io.BufferedReader;
@@ -8,6 +9,7 @@ import java.io.File;
 import java.io.FileReader;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import it.smg.libs.common.ILog;
 
@@ -15,12 +17,15 @@ public class ODALog implements ILog {
 
     private static final String PACKAGE_NAME = "it.smg.hu";
     private static final String TAG = "ODALog";
+    private static final long LOG_RETRY_COOLDOWN_MS = 3000L;
 
     private static volatile ODALog instance_;
 
     private final Settings settings_;
     private final Object logProcessLock_ = new Object();
-    private Process logProcess_;
+    private final AtomicBoolean logInitInFlight_ = new AtomicBoolean(false);
+    private volatile Process logProcess_;
+    private volatile long lastLogAttemptElapsedMs_;
     private int logLevel_;
     private boolean logProtocol_;
 
@@ -30,6 +35,7 @@ public class ODALog implements ILog {
         setLogLevel_(settings_.advanced.logLevel());
         setLogProtocol_(settings_.advanced.logProtocol());
 
+        lastLogAttemptElapsedMs_ = SystemClock.elapsedRealtime();
         initProcessLog();
     }
 
@@ -37,18 +43,34 @@ public class ODALog implements ILog {
      * Ensures the file logcat process is active when debug logging is enabled.
      * On cold boot or after a USB remount, external storage may become writable
      * after Application startup; this recovers logging on a background thread
-     * without blocking the UI thread.
+     * without blocking the UI thread or spawning threads when no USB log dir exists.
      */
     public static void ensureLoggingStarted() {
         final ODALog inst = instance_;
         if (inst == null || !inst.needsLogStart()) {
             return;
         }
+        long now = SystemClock.elapsedRealtime();
+        if (now - inst.lastLogAttemptElapsedMs_ < LOG_RETRY_COOLDOWN_MS) {
+            return;
+        }
+        if (!inst.logInitInFlight_.compareAndSet(false, true)) {
+            return;
+        }
+        inst.lastLogAttemptElapsedMs_ = now;
         Thread t = new Thread(() -> {
-            synchronized (inst.logProcessLock_) {
-                if (inst.needsLogStart()) {
-                    inst.initProcessLog();
+            try {
+                String logDirPath = inst.settings_.advanced.logDir();
+                if (logDirPath == null || logDirPath.trim().isEmpty() || !new File(logDirPath).exists()) {
+                    return;
                 }
+                synchronized (inst.logProcessLock_) {
+                    if (inst.needsLogStart()) {
+                        inst.initProcessLogLocked();
+                    }
+                }
+            } finally {
+                inst.logInitInFlight_.set(false);
             }
         }, "ODA-log-init");
         t.setDaemon(true);
