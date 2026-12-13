@@ -20,6 +20,7 @@ import android.view.WindowManager;
 import androidx.localbroadcastmanager.content.LocalBroadcastManager;
 
 import it.smg.hu.R;
+import it.smg.hu.config.ODALog;
 import it.smg.hu.config.Settings;
 import it.smg.hu.manager.HondaConnectManager;
 import it.smg.hu.manager.ConnectionManager;
@@ -36,6 +37,7 @@ public class PlayerActivity extends Activity implements ServiceConnection, Surfa
 
     private LocalBroadcastManager localBroadcastManager_;
     private BroadcastReceiver localReceiver_;
+    private BroadcastReceiver stopReceiver_;
 
     private SurfaceView surfaceView_;
     private View.OnKeyListener keyListener_;
@@ -61,6 +63,7 @@ public class PlayerActivity extends Activity implements ServiceConnection, Surfa
         if (Log.isDebug()) Log.d(TAG, "onCreate");
 
         localBroadcastManager_ = LocalBroadcastManager.getInstance(this);
+        registerStopReceiver();
 
         if (savedInstanceState != null){
             startMode_ = savedInstanceState.getString("startMode");
@@ -102,16 +105,23 @@ public class PlayerActivity extends Activity implements ServiceConnection, Surfa
         outState.putBoolean("isRunning", isRunning_);
     }
 
+    private boolean isBackButtonNavEnabled() {
+        return Settings.instance() == null || Settings.instance().connectivity.backButtonNav();
+    }
+
     @Override
     public void onBackPressed() {
         if (Log.isDebug()) Log.d(TAG, "onBackPressed");
+        if (isBackButtonNavEnabled() && InputDevice.sendButtonPress(KeyEvent.KEYCODE_BACK)) {
+            return;
+        }
         exitSession();
     }
 
     @Override
     public boolean onKeyLongPress(int keyCode, KeyEvent event) {
         if (keyCode == KeyEvent.KEYCODE_BACK) {
-            if (Log.isInfo()) Log.i(TAG, "Back button long pressed");
+            if (Log.isInfo()) Log.i(TAG, "Back button long pressed -> exiting session");
 
             exitSession();
             return true;
@@ -125,6 +135,8 @@ public class PlayerActivity extends Activity implements ServiceConnection, Surfa
         if (Log.isDebug()) Log.d(TAG, "onResume");
         isActive_ = true;
         lastResumeTimeMs_ = SystemClock.elapsedRealtime();
+
+        ODALog.ensureLoggingStarted();
 
         Intent odaServiceIntent = new Intent(this, ODAService.class);
         startService(odaServiceIntent);
@@ -192,7 +204,14 @@ public class PlayerActivity extends Activity implements ServiceConnection, Surfa
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         if (Log.isDebug()) Log.d(TAG, "onKeyDown: " + keyCode);
 
-        if (event.getKeyCode() != KeyEvent.KEYCODE_BACK && keyListener_ != null){
+        if (event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
+            if (event.getRepeatCount() == 0) {
+                event.startTracking();
+            }
+            return true;
+        }
+
+        if (keyListener_ != null){
             return keyListener_.onKey(surfaceView_, keyCode, event);
         }
 
@@ -203,7 +222,19 @@ public class PlayerActivity extends Activity implements ServiceConnection, Surfa
     public boolean onKeyUp(int keyCode, KeyEvent event) {
         if (Log.isDebug()) Log.d(TAG, "onKeyUp: " + keyCode);
 
-        if (event.getKeyCode() != KeyEvent.KEYCODE_BACK && keyListener_ != null){
+        if (event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
+            if (event.isTracking() && !event.isCanceled()) {
+                if (isBackButtonNavEnabled() && InputDevice.sendButtonPress(KeyEvent.KEYCODE_BACK)) {
+                    if (Log.isInfo()) Log.i(TAG, "Back button short pressed -> sent BACK to Android Auto");
+                } else {
+                    if (Log.isInfo()) Log.i(TAG, "Back button short pressed -> exiting session");
+                    exitSession();
+                }
+            }
+            return true;
+        }
+
+        if (keyListener_ != null){
             return keyListener_.onKey(surfaceView_, keyCode, event);
         }
 
@@ -220,15 +251,33 @@ public class PlayerActivity extends Activity implements ServiceConnection, Surfa
     protected void onDestroy() {
         super.onDestroy();
         if (Log.isDebug()) Log.d(TAG, "onDestroy");
+        if (stopReceiver_ != null) {
+            localBroadcastManager_.unregisterReceiver(stopReceiver_);
+            stopReceiver_ = null;
+        }
         if (instance_ == this) {
             instance_ = null;
         }
     }
 
+    private void registerStopReceiver() {
+        if (stopReceiver_ != null) {
+            return;
+        }
+        IntentFilter stopFilter = new IntentFilter(ODAService.STOP_ACTION);
+        stopReceiver_ = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                if (Log.isInfo()) Log.i(TAG, "Received STOP_ACTION -> finishing PlayerActivity");
+                finish();
+            }
+        };
+        localBroadcastManager_.registerReceiver(stopReceiver_, stopFilter);
+    }
+
     private void initReceivers(){
         if (Log.isDebug()) Log.d(TAG, "Registering LocalReceiver");
         IntentFilter localFilter = new IntentFilter();
-        localFilter.addAction(ODAService.STOP_ACTION);
         localFilter.addAction(ODAService.STOP_VIDEO_INDICATION);
         localReceiver_ = new LocalReceiver();
         localBroadcastManager_.registerReceiver(localReceiver_, localFilter);

@@ -102,6 +102,7 @@
 
 	<string name="conn_settings">Connectivity Settings</string>
 	<string name="conn_settings_autoStart">Auto-start Android Auto on USB connect</string>
+	<string name="conn_settings_backButtonNav">Back button navigates in Android Auto (long press exits)</string>
 	<string name="conn_settings_enableAd2p">Enable AD2P</string>
 	<string name="conn_settings_enableHfp">Enable HFP</string>
 

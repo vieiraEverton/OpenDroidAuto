@@ -83,6 +83,10 @@ void JVideoService::gainFocus() {
     videoService_->onVideoFocusRequest(request);
 }
 
+bool JVideoService::isChannelReady() const {
+    return videoService_ != nullptr && videoService_->isChannelReady();
+}
+
 void JVideoService::onError(const aasdk::error::Error &e) {
     JNIEnv* env = getJniEnv();
     jclass cls = env->GetObjectClass(androidClass_);
@@ -139,6 +143,13 @@ JNIEXPORT void JNICALL
 Java_it_smg_libs_aasdk_service_VideoService_nativeGainFocus(JNIEnv *env, jobject thiz) {
     JVideoService::Pointer jVideoService = JVideoService::getJVideoService(env, thiz);
     jVideoService->gainFocus();
+}
+
+extern "C"
+JNIEXPORT jboolean JNICALL
+Java_it_smg_libs_aasdk_service_VideoService_nativeIsChannelReady(JNIEnv *env, jobject thiz) {
+    JVideoService::Pointer jVideoService = JVideoService::getJVideoService(env, thiz);
+    return jVideoService != nullptr && jVideoService->isChannelReady() ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C"

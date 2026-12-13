@@ -13,7 +13,9 @@ import android.widget.Toast;
 import androidx.annotation.Keep;
 
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Set;
 
 import it.smg.hu.config.Settings;
 import it.smg.hu.manager.HondaConnectManager;
@@ -202,18 +204,19 @@ public class InputDevice extends it.smg.libs.aasdk.projection.InputDevice implem
     @Keep
     @Override
     public int[] getSupportedButtonCodes() {
-        int[] codes;
+        Set<Integer> uniqueCodes = new LinkedHashSet<>();
         if (supportedButtonCodes_ != null && !supportedButtonCodes_.isEmpty()){
-            codes = new int[supportedButtonCodes_.size()];
-            int i = 0;
-            for (Integer c : supportedButtonCodes_.values() ) {
-                codes[i] = c;
-                i++;
-            }
-        } else {
-            codes = new int[0];
+            uniqueCodes.addAll(supportedButtonCodes_.values());
         }
+        // Always advertise ButtonCode.BACK (0x04 / KeyEvent.KEYCODE_BACK) so
+        // short-pressing the head unit Back button navigates inside Android Auto.
+        uniqueCodes.add(KeyEvent.KEYCODE_BACK);
 
+        int[] codes = new int[uniqueCodes.size()];
+        int i = 0;
+        for (Integer c : uniqueCodes) {
+            codes[i++] = c;
+        }
         return codes;
     }
 

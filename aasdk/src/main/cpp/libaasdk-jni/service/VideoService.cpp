@@ -14,6 +14,7 @@ VideoService::VideoService(aasdk::io::ioService& ioService, aasdk::messenger::IM
         , serviceEventHandler_(serviceEventHandler)
         , session_(-1)
         , isRunning_(false)
+        , channelReady_(false)
 {
 
 }
@@ -28,7 +29,8 @@ VideoService::~VideoService(){
 
 void VideoService::start()
 {
-    isRunning_ = true;
+    channelReady_.store(false, std::memory_order_release);
+    isRunning_.store(true, std::memory_order_release);
 //    strand_.dispatch([this, self = this->shared_from_this()]() {
 //    strand_.post([this, self = this->shared_from_this()]() {
         if(Log::isInfo()) Log_i("start.");
@@ -39,8 +41,15 @@ void VideoService::start()
 void VideoService::stop()
 {
     if(Log::isInfo()) Log_i("Stop");
-    isRunning_ = false;
+    isRunning_.store(false, std::memory_order_release);
+    channelReady_.store(false, std::memory_order_release);
     videoOutput_->stop();
+}
+
+bool VideoService::isChannelReady() const
+{
+    return isRunning_.load(std::memory_order_acquire)
+            && channelReady_.load(std::memory_order_acquire);
 }
 
 void VideoService::onChannelOpenRequest(const aasdk::proto::messages::ChannelOpenRequest& request)
@@ -68,6 +77,10 @@ void VideoService::onAVChannelSetupRequest(const aasdk::proto::messages::AVChann
     if(Log::isDebug()) Log_d("Setup request, config index: %d", request.config_index());
     const aasdk::proto::enums::AVChannelSetupStatus::Enum status = videoOutput_->init() ? aasdk::proto::enums::AVChannelSetupStatus::OK : aasdk::proto::enums::AVChannelSetupStatus::FAIL;
     if(Log::isDebug()) Log_d("Setup status: %s", aasdk::proto::enums::AVChannelSetupStatus::Enum_Name(status).c_str());
+
+    if (status == aasdk::proto::enums::AVChannelSetupStatus::OK) {
+        channelReady_.store(true, std::memory_order_release);
+    }
 
     aasdk::proto::messages::AVChannelSetupResponse response;
     response.set_media_status(status);
@@ -123,7 +136,7 @@ void VideoService::onAVMediaIndication(const aasdk::common::DataConstBuffer& buf
 
 void VideoService::onChannelError(const aasdk::error::Error& e)
 {
-    if (!isRunning_){
+    if (!isRunning_.load(std::memory_order_acquire)){
         if (Log::isWarn()) Log_w("Received error %s but is not running (maybe is stopping?), ignore it", e.what());
         return;
     }
@@ -156,6 +169,10 @@ void VideoService::fillFeatures(aasdk::proto::messages::ServiceDiscoveryResponse
 
 void VideoService::onVideoFocusRequest(const aasdk::proto::messages::VideoFocusRequest& request)
 {
+    if (!isChannelReady()) {
+        if (Log::isInfo()) Log_i("Ignoring video focus request before video channel setup completes");
+        return;
+    }
     if(Log::isVerbose() && Log::logProtocol()) Log_v("onVideoFocusRequest: %s", request.Utf8DebugString().c_str());
 
     if(Log::isDebug()) Log_d("Video focus request, display index: %d, focus mode: %s, focus reason: %s", request.disp_index(), aasdk::proto::enums::VideoFocusMode_Enum_Name(request.focus_mode()).c_str(), aasdk::proto::enums::VideoFocusReason_Enum_Name(request.focus_reason()).c_str());

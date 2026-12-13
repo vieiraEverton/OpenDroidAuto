@@ -16,17 +16,59 @@ public class ODALog implements ILog {
     private static final String PACKAGE_NAME = "it.smg.hu";
     private static final String TAG = "ODALog";
 
+    private static volatile ODALog instance_;
+
     private final Settings settings_;
+    private final Object logProcessLock_ = new Object();
     private Process logProcess_;
     private int logLevel_;
     private boolean logProtocol_;
 
     public ODALog(){
+        instance_ = this;
         settings_ = Settings.instance();
         setLogLevel_(settings_.advanced.logLevel());
         setLogProtocol_(settings_.advanced.logProtocol());
 
         initProcessLog();
+    }
+
+    /**
+     * Ensures the file logcat process is active when debug logging is enabled.
+     * On cold boot or after a USB remount, external storage may become writable
+     * after Application startup; this recovers logging on a background thread
+     * without blocking the UI thread.
+     */
+    public static void ensureLoggingStarted() {
+        final ODALog inst = instance_;
+        if (inst == null || !inst.needsLogStart()) {
+            return;
+        }
+        Thread t = new Thread(() -> {
+            synchronized (inst.logProcessLock_) {
+                if (inst.needsLogStart()) {
+                    inst.initProcessLog();
+                }
+            }
+        }, "ODA-log-init");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private boolean needsLogStart() {
+        if (!settings_.advanced.enabledDebug()) {
+            return false;
+        }
+        Process p = logProcess_;
+        if (p == null) {
+            return true;
+        }
+        try {
+            p.exitValue();
+            return true;
+        } catch (IllegalThreadStateException stillRunning) {
+            return false;
+        }
     }
 
     @Override
@@ -60,8 +102,14 @@ public class ODALog implements ILog {
     }
 
     private void initProcessLog(){
+        synchronized (logProcessLock_) {
+            initProcessLogLocked();
+        }
+    }
+
+    private void initProcessLogLocked(){
         if (logProcess_ != null){
-            _deInit();
+            _deInitLocked();
         }
 
         if (settings_.advanced.enabledDebug()) {
@@ -123,9 +171,9 @@ public class ODALog implements ILog {
                             v_(TAG, "started log process with cmd: " + cmd);
                         } catch (IOException e) {
                             e_(TAG, "error in start log process", e);
-                            _deInit();
+                            _deInitLocked();
                         } catch (InterruptedException ignored) {
-                            _deInit();
+                            _deInitLocked();
                         }
                     }
                 }
@@ -208,6 +256,12 @@ public class ODALog implements ILog {
     }
 
     private void _deInit(){
+        synchronized (logProcessLock_) {
+            _deInitLocked();
+        }
+    }
+
+    private void _deInitLocked(){
         if (logProcess_ != null){
             try {
                 v_(TAG, "Destroy log process");

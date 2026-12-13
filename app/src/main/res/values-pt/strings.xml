@@ -119,6 +119,8 @@
     <string name="channelcount_settings">Quantidade de canais</string>
     <string name="input_audio_settings">Configurações do microfone</string>
     <string name="input_settings_mic_source">Fonte</string>
+    <string name="conn_settings_autoStart">Iniciar Android Auto automaticamente ao conectar USB</string>
+    <string name="conn_settings_backButtonNav">Botão Voltar navega no Android Auto (segurar encerra sessão)</string>
     <string name="conn_settings_enableAd2p">Ativar A2DP</string>
     <string name="conn_settings_enableHfp">Ativar HFP</string>
     <string name="keymap_steeringwheel_desc">Comandos do volante</string>

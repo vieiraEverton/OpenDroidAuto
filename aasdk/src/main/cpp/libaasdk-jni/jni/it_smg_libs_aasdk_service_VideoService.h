@@ -38,6 +38,7 @@ public:
     void stop();
     void releaseFocus();
     void gainFocus();
+    bool isChannelReady() const;
     void onError(const aasdk::error::Error& e) override;
 
 private:

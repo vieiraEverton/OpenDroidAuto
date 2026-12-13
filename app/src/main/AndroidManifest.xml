@@ -43,7 +43,7 @@
             </intent-filter>
         </activity>
 
-        <activity android:name=".ui.UsbActivity" android:screenOrientation="landscape" android:theme="@style/AppTheme.Popup" android:launchMode="singleTask" android:exported="true" android:excludeFromRecents="true">
+        <activity android:name=".ui.UsbActivity" android:screenOrientation="landscape" android:theme="@style/AppTheme.Popup" android:launchMode="singleTask" android:taskAffinity="" android:noHistory="true" android:exported="true" android:excludeFromRecents="true">
             <intent-filter>
                 <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
             </intent-filter>

@@ -45,13 +45,16 @@ public class USBManager {
     public static final String ATTACH_AOAP_DEVICE = "it.smg.hu.ATTACH_AOAP_DEVICE";
 
     private static final String TAG = "USBManager";
-    private static final long RESET_REENUMERATION_COOLDOWN_MS = 700L;
+    private static final long RESET_REENUMERATION_COOLDOWN_MS = 1500L;
+    private static final long POST_SESSION_RESCAN_FIRST_MS = 1600L;
+    private static final long POST_SESSION_RESCAN_SECOND_MS = 3200L;
 
     private final Context ctx_;
     private final UsbManager usbManager_;
     private final Object deviceLock_ = new Object();
     private final ExecutorService usbExecutor_;
     private final Handler mainHandler_;
+    private final Runnable postSessionRescanRunnable_ = this::rescanAttachedDevices;
     private volatile LibUsbDevice usbDevice_;
     private volatile UsbDevice lastDevice_;
     private int attachedDeviceId_ = -1;
@@ -249,6 +252,7 @@ public class USBManager {
     }
 
     private void beginAoapSwitch(UsbDevice device) {
+        mainHandler_.removeCallbacks(postSessionRescanRunnable_);
         final int operationId;
         final int sourceDeviceId = device.getDeviceId();
         synchronized (deviceLock_) {
@@ -334,6 +338,7 @@ public class USBManager {
     }
 
     private void attachAoapDevice(UsbDevice device) {
+        mainHandler_.removeCallbacks(postSessionRescanRunnable_);
         LibUsbDevice attachedDevice;
         synchronized (deviceLock_) {
             if (attachedDeviceId_ == device.getDeviceId() && usbDevice_ != null) {
@@ -474,12 +479,14 @@ public class USBManager {
                 pendingPermissionDeviceId_ = -1;
             }
         }
-        mainHandler_.postDelayed(this::rescanAttachedDevices, 750L);
-        mainHandler_.postDelayed(this::rescanAttachedDevices, 1500L);
+        mainHandler_.removeCallbacks(postSessionRescanRunnable_);
+        mainHandler_.postDelayed(postSessionRescanRunnable_, POST_SESSION_RESCAN_FIRST_MS);
+        mainHandler_.postDelayed(postSessionRescanRunnable_, POST_SESSION_RESCAN_SECOND_MS);
     }
 
     public synchronized boolean recoverConnection() {
         if (Log.isInfo()) Log.i(TAG, "recoverConnection");
+        mainHandler_.removeCallbacks(postSessionRescanRunnable_);
         // Publish the busy state before touching the device.  The dashboard
         // keeps its action disabled until a fresh AOAP accessory is attached.
         ConnectionManager.instance().switchingToAoap(ctx_.getString(R.string.connection_usb_preparing));

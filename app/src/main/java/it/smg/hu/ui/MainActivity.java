@@ -11,6 +11,7 @@ import androidx.fragment.app.FragmentActivity;
 import androidx.localbroadcastmanager.content.LocalBroadcastManager;
 
 import it.smg.hu.R;
+import it.smg.hu.config.ODALog;
 import it.smg.hu.manager.ConnectionManager;
 import it.smg.hu.manager.ConnectionState;
 import it.smg.hu.manager.USBManager;
@@ -88,6 +89,8 @@ public class MainActivity extends FragmentActivity {
         if (AppBadge.instance() != null){
             AppBadge.instance().dismiss();
         }
+
+        ODALog.ensureLoggingStarted();
 
         if (usbManager_ != null) {
             usbManager_.rescanAttachedDevices();

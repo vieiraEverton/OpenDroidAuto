@@ -2366,14 +2366,22 @@ public class HondaConnectManager {
                 modeMgrManager_.sendModeMgrCompDisp(idx, 1);
             }
 
-            if (Log.isDebug()) Log.d(TAG, "rcvOnInsCmd iAudioAddr = " + modeMgrManager_.getModeMgrOnAudioAddr());
-            if (Log.isDebug()) Log.d(TAG, "rcvOnInsCmd iVideoAddr = " + modeMgrManager_.getModeMgrOnVideoAddr());
+            int onAudioAddr = modeMgrManager_.getModeMgrOnAudioAddr();
+            int onVideoAddr = modeMgrManager_.getModeMgrOnVideoAddr();
+            if (Log.isDebug()) Log.d(TAG, "rcvOnInsCmd iAudioAddr = " + onAudioAddr);
+            if (Log.isDebug()) Log.d(TAG, "rcvOnInsCmd iVideoAddr = " + onVideoAddr);
 
             // Aggiorna il modestate e avvia/aggiorna il heartbeat
             if (currentIdx_ == idx){
                 currentModeState_ |= modestate;
             } else {
                 currentModeState_ = modestate;
+            }
+            // ModeMgr grants only the delta (e.g. modestate=6, video-only) when
+            // audioAddress was already on idx (197). Preserve the audio bit so
+            // hasAudioFocus_ does not falsely drop to false and block MediaAudioOutput.
+            if (sound_param == 0 && onAudioAddr == idx) {
+                currentModeState_ |= ModeMgrMode.NOTIFY_AUDIO;
             }
 
             hasAudioFocus_ = (currentModeState_ & ModeMgrMode.NOTIFY_AUDIO) != 0;

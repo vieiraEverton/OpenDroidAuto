@@ -308,10 +308,12 @@ public class Settings {
 
     public class Connectivity extends Base {
         public final static String CONN_AUTO_START = "conn_auto_start";
+        public final static String CONN_BACK_BUTTON_NAV = "conn_back_button_nav";
         public final static String CONN_ENABLED_AD2P = "audio_enable_ad2p";
         public final static String CONN_ENABLED_HFP = "audio_enable_hfp";
 
         public final static boolean CONN_AUTO_START_DEFAULT_VALUE = true;
+        public final static boolean CONN_BACK_BUTTON_NAV_DEFAULT_VALUE = true;
         public final static boolean CONN_ENABLED_AD2P_DEFAULT_VALUE = true;
         public final static boolean CONN_ENABLED_HFP_DEFAULT_VALUE = true;
 
@@ -321,6 +323,13 @@ public class Settings {
         }
         public void autoStart(boolean value){
             SP.edit().putBoolean(CONN_AUTO_START, value).apply();
+        }
+
+        public boolean backButtonNav(){
+            return SP.getBoolean(CONN_BACK_BUTTON_NAV, CONN_BACK_BUTTON_NAV_DEFAULT_VALUE);
+        }
+        public void backButtonNav(boolean value){
+            SP.edit().putBoolean(CONN_BACK_BUTTON_NAV, value).apply();
         }
 
         public boolean enableA2dp(){

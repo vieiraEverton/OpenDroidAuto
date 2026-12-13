@@ -48,11 +48,19 @@ public class VideoService implements IService {
     }
 
     public void releaseFocus(){
+        if (!nativeIsChannelReady()) {
+            if (Log.isInfo()) Log.i(TAG, "releaseFocus ignored: video channel not ready yet");
+            return;
+        }
         nativeReleaseFocus();
         videoOutput_.stop();
     }
 
     public void gainFocus(){
+        if (!nativeIsChannelReady()) {
+            if (Log.isInfo()) Log.i(TAG, "gainFocus ignored: video channel not ready yet");
+            return;
+        }
         videoOutput_.init();
         nativeGainFocus();
     }
@@ -67,6 +75,7 @@ public class VideoService implements IService {
     private native void nativeStop();
     private native void nativeReleaseFocus();
     private native void nativeGainFocus();
+    private native boolean nativeIsChannelReady();
     private native void nativeDelete();
 
     @Keep
