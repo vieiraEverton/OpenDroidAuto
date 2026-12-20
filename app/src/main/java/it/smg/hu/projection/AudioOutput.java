@@ -17,7 +17,7 @@ public abstract class AudioOutput extends it.smg.libs.aasdk.projection.AudioOutp
     protected int audioCodecStreamType_;
     protected HondaConnectManager hondaConnectManager_;
 
-    private IAudioCodec audioCodec_;
+    protected AudioCodec audioCodec_;
 
     public AudioOutput(){
         settings_ = Settings.instance();
@@ -28,18 +28,35 @@ public abstract class AudioOutput extends it.smg.libs.aasdk.projection.AudioOutp
         audioCodecStreamType_ = AudioTrack.MODE_STREAM;
     }
 
+    protected boolean drainOnSuspend() {
+        return false;
+    }
+
+    protected AudioCodec.PlaybackListener playbackListener() {
+        return null;
+    }
+
     @Keep
     @Override
     public boolean open() {
         if (Log.isInfo()) Log.i(tag(), "Create Android Audio codec");
-        audioCodec_ = new AudioCodec(tag(), audioCodecStreamType_, getSampleRate(), getChannelCount(), getSampleSize());
+        audioCodec_ = new AudioCodec(
+                tag(),
+                audioCodecStreamType_,
+                getSampleRate(),
+                getChannelCount(),
+                getSampleSize(),
+                drainOnSuspend(),
+                playbackListener());
         return true;
     }
 
     @Keep
     @Override
     public void write(long timestamp, ByteBuffer buffer) {
-        audioCodec_.write(buffer, timestamp);
+        if (audioCodec_ != null) {
+            audioCodec_.write(buffer, timestamp);
+        }
     }
 
     @Keep
@@ -63,13 +80,18 @@ public abstract class AudioOutput extends it.smg.libs.aasdk.projection.AudioOutp
     @Override
     public void suspend() {
         if (audioCodec_ != null) {
-            audioCodec_.stop();
+            if (drainOnSuspend()) {
+                audioCodec_.drainAndStop();
+            } else {
+                audioCodec_.stop();
+            }
         }
     }
 
     @Override
     public void delete() {
         if (audioCodec_ != null){
+            audioCodec_.stop();
             audioCodec_.delete();
             audioCodec_ = null;
         }

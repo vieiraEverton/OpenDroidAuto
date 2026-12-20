@@ -6,6 +6,7 @@ public interface IAudioCodec {
     void write(ByteBuffer buffer, long timestamp);
 //    void write(byte[] buffer, long timestamp);
     void start();
+    void drainAndStop();
     void stop();
     void delete();
 }

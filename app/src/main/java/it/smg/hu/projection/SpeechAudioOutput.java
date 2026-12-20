@@ -6,6 +6,24 @@ public class SpeechAudioOutput extends AudioOutput {
 
     private static final String TAG = "SpeechAudioOutput";
 
+    private final Object speechLock_ = new Object();
+    private boolean speechActive_ = false;
+    private final AudioCodec.PlaybackListener playbackListener_ = new AudioCodec.PlaybackListener() {
+        @Override
+        public void onPlaybackFinished(int completedGeneration) {
+            boolean shouldNotify = false;
+            synchronized (speechLock_) {
+                if (speechActive_ && audioCodec_ != null && audioCodec_.isIdleAtGeneration(completedGeneration)) {
+                    speechActive_ = false;
+                    shouldNotify = true;
+                }
+            }
+            if (shouldNotify && settings_.advanced.hondaIntegrationEnabled() && hondaConnectManager_ != null) {
+                hondaConnectManager_.onSpeechAudioStop();
+            }
+        }
+    };
+
     public SpeechAudioOutput(){
         super();
 
@@ -19,24 +37,40 @@ public class SpeechAudioOutput extends AudioOutput {
     }
 
     @Override
+    protected boolean drainOnSuspend() {
+        return true;
+    }
+
+    @Override
+    protected AudioCodec.PlaybackListener playbackListener() {
+        return playbackListener_;
+    }
+
+    @Override
     public void start() {
-        if (settings_.advanced.hondaIntegrationEnabled() && hondaConnectManager_ != null) {
-            hondaConnectManager_.onSpeechAudioStart();
+        synchronized (speechLock_) {
+            speechActive_ = true;
+            if (settings_.advanced.hondaIntegrationEnabled() && hondaConnectManager_ != null) {
+                hondaConnectManager_.onSpeechAudioStart();
+            }
+            super.start();
         }
-        super.start();
     }
 
     @Override
     public void suspend() {
+        // Non-blocking graceful drain: keep ADA_INTERRUPT_NAVI open until queued PCM
+        // and trailing DSP push-through silence finish playing. onSpeechAudioStop()
+        // is invoked by playbackListener_ after AudioTrack.release().
         super.suspend();
-        if (settings_.advanced.hondaIntegrationEnabled() && hondaConnectManager_ != null) {
-            hondaConnectManager_.onSpeechAudioStop();
-        }
     }
 
     @Override
     public void stop() {
-        super.stop();
+        synchronized (speechLock_) {
+            speechActive_ = false;
+            super.stop();
+        }
         if (settings_.advanced.hondaIntegrationEnabled() && hondaConnectManager_ != null) {
             hondaConnectManager_.onSpeechAudioStop();
         }
