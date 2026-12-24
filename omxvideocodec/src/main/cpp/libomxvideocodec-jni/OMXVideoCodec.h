@@ -1,6 +1,7 @@
 #pragma once
 
 #include <sys/types.h>
+#include "AsyncOMXDecoder.h"
 #include "OMXSource.h"
 #include "OMXDecoder.h"
 #include <thread>
@@ -17,7 +18,7 @@ public:
 
     OMXVideoCodec();
 
-    status_t init(int fps);
+    status_t init(int fps, bool useAsyncDecoder = true);
     void shutdown();
     void setNativeWindow(ANativeWindow* nativeWindow, int width, int height);
 
@@ -31,6 +32,7 @@ public:
 private:
     void init_omxDecoderThread();
 
+    AsyncOMXDecoder* asyncDecoder_;
     OMXSource::Pointer omxSource_;
     OMXDecoder::Pointer omxDecoder_;
 

@@ -11,7 +11,8 @@
 #include <iomanip>
 
 OMXVideoCodec::OMXVideoCodec()
-    : omxSource_(nullptr)
+    : asyncDecoder_(nullptr)
+    , omxSource_(nullptr)
     , omxDecoder_(nullptr)
     , fps_(0)
     , decoderThreadInitialized_(false)
@@ -21,6 +22,9 @@ OMXVideoCodec::OMXVideoCodec()
 OMXVideoCodec::~OMXVideoCodec() {
     if (Log::isVerbose()) Log_v("destructor");
 
+    delete asyncDecoder_;
+    asyncDecoder_ = nullptr;
+
     if (Log::isDebug()) Log_d("delete decoder");
     delete omxDecoder_;
     omxDecoder_ = nullptr;
@@ -28,7 +32,7 @@ OMXVideoCodec::~OMXVideoCodec() {
     omxSource_ = nullptr;
 }
 
-status_t OMXVideoCodec::init(int fps){
+status_t OMXVideoCodec::init(int fps, bool useAsyncDecoder){
     if (nativeWindow_.get() == nullptr || screenSize_.width <= 0 || screenSize_.height <= 0) {
         Log_e("Cannot init OMXVideoCodec: invalid nativeWindow (%p) or size (%dx%d)",
               nativeWindow_.get(), screenSize_.width, screenSize_.height);
@@ -36,8 +40,21 @@ status_t OMXVideoCodec::init(int fps){
     }
 
     fps_ = fps;
-    if (Log::isInfo()) Log_i("FPS %d", fps_);
-    // Create decoder thread and wait until ready
+    if (Log::isInfo()) Log_i("FPS %d (useAsyncDecoder=%d)", fps_, useAsyncDecoder ? 1 : 0);
+
+    if (useAsyncDecoder) {
+        auto* candidate = new AsyncOMXDecoder();
+        status_t asyncErr = candidate->init(nativeWindow_, screenSize_.width, screenSize_.height, fps_);
+        if (asyncErr == OK) {
+            asyncDecoder_ = candidate;
+            if (Log::isInfo()) Log_i("Using AsyncOMXDecoder (low-latency IOMX path)");
+            return OK;
+        }
+        Log_w("AsyncOMXDecoder init failed (%d); falling back to legacy OMXCodec", asyncErr);
+        delete candidate;
+    }
+
+    // Legacy OMXCodec fallback path
     if (Log::isInfo()) Log_i("start omxDecoderThread");
 
     omxDecoderThread_ = std::thread(&OMXVideoCodec::init_omxDecoderThread, this);
@@ -53,6 +70,13 @@ status_t OMXVideoCodec::init(int fps){
 }
 
 void OMXVideoCodec::shutdown(){
+    if (asyncDecoder_ != nullptr) {
+        if (Log::isInfo()) Log_i("Stopping AsyncOMXDecoder");
+        asyncDecoder_->shutdown();
+        delete asyncDecoder_;
+        asyncDecoder_ = nullptr;
+    }
+
     if (decoderThreadInitialized_) {
         if (Log::isInfo()) Log_i("Waiting for app thread to finish...");
 
@@ -117,6 +141,13 @@ void OMXVideoCodec::setNativeWindow(ANativeWindow* nativeWindow, int width, int 
 }
 
 void OMXVideoCodec::setSps(common::DataConstBuffer &b){
+    if (asyncDecoder_ != nullptr) {
+        // AsyncOMXDecoder parses Annex-B SPS/PPS directly in queueFrame().
+        return;
+    }
+    if (omxSource_ == nullptr) {
+        return;
+    }
     if (Log::isDebug()) Log_d("sps packet len %d", b.size);
     omxSource_->getFormat()->setData(kKeyAVCC, kTypeAVCC, b.cdata, b.size);
 }
@@ -130,7 +161,12 @@ OMXDecoder::Pointer OMXVideoCodec::decoder() {
 }
 
 void OMXVideoCodec::queueBuffer(common::DataConstBuffer& buffer, int64_t timestamp) {
-    if (decoderThreadQuitFlag_){
+    if (asyncDecoder_ != nullptr) {
+        asyncDecoder_->queueFrame(buffer.cdata, static_cast<std::size_t>(buffer.size), timestamp);
+        return;
+    }
+
+    if (decoderThreadQuitFlag_ || omxSource_ == nullptr){
         if(Log::isVerbose()) Log_v("decoder is stopping, return");
         return;
     }

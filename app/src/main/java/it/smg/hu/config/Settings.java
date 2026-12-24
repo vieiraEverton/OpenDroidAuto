@@ -239,6 +239,7 @@ public class Settings {
         public final static String VIDEO_SHOW_MEDIA_NOTIFICATION = "video_show_media_notification";
         public final static String VIDEO_SHOW_NAVIGATION_NOTIFICATION = "video_show_navigation_notification";
         public final static String VIDEO_SHOW_APP_BADGE = "video_show_app_badge";
+        public final static String VIDEO_ASYNC_OMX_DECODER = "video_async_omx_decoder";
 
         public final static int VIDEO_RESOLUTION_DEFAULT_VALUE = 1; // 480p
         public final static int VIDEO_FPS_DEFAULT_VALUE = 1; // 30 fps
@@ -248,6 +249,7 @@ public class Settings {
         public final static boolean VIDEO_SHOW_MEDIA_NOTIFICATION_DEFAULT_VALUE = true;
         public final static boolean VIDEO_SHOW_NAVIGATION_NOTIFICATION_DEFAULT_VALUE = true;
         public final static boolean VIDEO_SHOW_APP_BADGE_DEFAULT_VALUE = true;
+        public final static boolean VIDEO_ASYNC_OMX_DECODER_DEFAULT_VALUE = true;
 
         public int resolution(){
             return SP.getInt(VIDEO_RESOLUTION,VIDEO_RESOLUTION_DEFAULT_VALUE);
@@ -303,6 +305,13 @@ public class Settings {
         }
         public void showAppBadge(boolean value){
             set(VIDEO_SHOW_APP_BADGE, value);
+        }
+
+        public boolean asyncOmxDecoder() {
+            return get(VIDEO_ASYNC_OMX_DECODER, VIDEO_ASYNC_OMX_DECODER_DEFAULT_VALUE);
+        }
+        public void asyncOmxDecoder(boolean value){
+            set(VIDEO_ASYNC_OMX_DECODER, value);
         }
     }
 

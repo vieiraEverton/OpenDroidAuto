@@ -15,7 +15,7 @@ public class OMXVideoCodec {
     private static native void nativeInit();
     private native long nativeSetup();
     private native void nativeSurfaceInit(Object surface, int width, int height);
-    private native boolean nativeDecoderInit(int fps);
+    private native boolean nativeDecoderInit(int fps, boolean useAsyncDecoder);
     private native void nativeDelete();
     private native void nativeConsume(ByteBuffer buf, int len, long t);
     private native void nativeSetSps(ByteBuffer buf, int len);
@@ -30,6 +30,7 @@ public class OMXVideoCodec {
     private int width_;
     private int height_;
     private int fps_;
+    private boolean useAsyncDecoder_;
 
     static {
         System.loadLibrary("c++_shared");
@@ -40,8 +41,13 @@ public class OMXVideoCodec {
     }
 
     public OMXVideoCodec(int fps){
+        this(fps, true);
+    }
+
+    public OMXVideoCodec(int fps, boolean useAsyncDecoder){
         handle_ = nativeSetup();
         fps_ = fps;
+        useAsyncDecoder_ = useAsyncDecoder;
     }
 
     public void setSurface(Surface surface, int width, int height){
@@ -52,7 +58,7 @@ public class OMXVideoCodec {
     }
 
     public boolean init() {
-        return nativeDecoderInit(fps_);
+        return nativeDecoderInit(fps_, useAsyncDecoder_);
     }
 
     public void shutdown() {

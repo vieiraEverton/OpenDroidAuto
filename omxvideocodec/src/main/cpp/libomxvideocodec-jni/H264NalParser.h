@@ -8,12 +8,18 @@ namespace h264 {
 struct NalInfo {
     bool hasCodecConfig = false;
     bool hasIdr = false;
+    bool hasVclSlice = false;
 };
+
+inline bool isPureCodecConfig(const NalInfo& info) {
+    return info.hasCodecConfig && !info.hasVclSlice;
+}
 
 inline void addNalType(NalInfo& info, uint8_t header) {
     const uint8_t type = header & 0x1f;
     info.hasCodecConfig = info.hasCodecConfig || type == 7 || type == 8;
     info.hasIdr = info.hasIdr || type == 5;
+    info.hasVclSlice = info.hasVclSlice || (type >= 1 && type <= 5);
 }
 
 inline NalInfo inspectNalUnits(const uint8_t* data, std::size_t size) {

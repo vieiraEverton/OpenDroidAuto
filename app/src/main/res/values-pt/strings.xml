@@ -108,6 +108,7 @@
     <string name="video_show_media_notification">Mostrar notificação de mídia em segundo plano</string>
     <string name="video_show_navigation_notification">Mostrar notificação de navegação em segundo plano</string>
     <string name="video_show_app_badge">Mostrar indicador do aplicativo em segundo plano</string>
+    <string name="video_async_omx_decoder">Decoder OMX assíncrono de baixa latência (Tegra 3)</string>
     <string name="enable_media_channel_settings">Ativar canal de áudio de mídia</string>
     <string name="enable_speech_channel_settings">Ativar canal de áudio de fala</string>
     <string name="enable_audioinput_channel_settings">Ativar canal de entrada de áudio</string>

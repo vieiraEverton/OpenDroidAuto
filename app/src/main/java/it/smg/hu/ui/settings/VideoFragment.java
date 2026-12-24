@@ -101,6 +101,9 @@ public class VideoFragment extends BaseSettingsFragment {
         CheckBox showAppBadge = view.findViewById(R.id.showAppBadge);
         initCheckBox(showAppBadge, settings.video, Settings.Video.VIDEO_SHOW_APP_BADGE, Settings.Video.VIDEO_SHOW_APP_BADGE_DEFAULT_VALUE);
 
+        CheckBox asyncOmxDecoder = view.findViewById(R.id.asyncOmxDecoder);
+        initCheckBox(asyncOmxDecoder, settings.video, Settings.Video.VIDEO_ASYNC_OMX_DECODER, Settings.Video.VIDEO_ASYNC_OMX_DECODER_DEFAULT_VALUE);
+
         return view;
 
     }

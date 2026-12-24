@@ -128,7 +128,8 @@ public class OMXVideoOutput extends VideoOutput /*implements Runnable*/ {
                 stale.shutdown();
             }
 
-            OMXVideoCodec codec = new OMXVideoCodec(fps_);
+            final boolean useAsyncDecoder = settings_.video.asyncOmxDecoder();
+            OMXVideoCodec codec = new OMXVideoCodec(fps_, useAsyncDecoder);
             codec.setSurface(surface, width, height);
             if (!codec.init()) {
                 Log.e(TAG, "OMXVideoCodec.init() failed");
