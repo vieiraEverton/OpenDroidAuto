@@ -47,16 +47,23 @@ projection::IInputDevice::ButtonCodes JInputDevice::getSupportedButtonCodes() {
 
     ButtonCodes c;
     jintArray jarr = (jintArray) env->CallObjectMethod(androidClass_, getSupportedButtonCodesMethodId_);
+    if (jarr == nullptr) {
+        return c;
+    }
     jint len = env->GetArrayLength(jarr);
     if (len > 0){
-        jint* jarrElems = env->GetIntArrayElements(jarr, JNI_FALSE);
-        for (int i = 0; i < len; i++){
-            aasdk::proto::enums::ButtonCode_Enum code = int2ButtonCode(jarrElems[i]);
-            if (code != aasdk::proto::enums::ButtonCode::NONE){
-                c.push_back(code);
+        jint* jarrElems = env->GetIntArrayElements(jarr, nullptr);
+        if (jarrElems != nullptr) {
+            for (int i = 0; i < len; i++){
+                aasdk::proto::enums::ButtonCode_Enum code = int2ButtonCode(jarrElems[i]);
+                if (code != aasdk::proto::enums::ButtonCode::NONE){
+                    c.push_back(code);
+                }
             }
+            env->ReleaseIntArrayElements(jarr, jarrElems, JNI_ABORT);
         }
     }
+    env->DeleteLocalRef(jarr);
 
     return c;
 }

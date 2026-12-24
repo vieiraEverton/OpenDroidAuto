@@ -18,8 +18,8 @@ public class AudioInput extends it.smg.libs.aasdk.projection.AudioInput {
     private final Settings settings_;
     private final HondaConnectManager hondaConnectManager_;
 
-    private AudioRecord audioRecord_;
-    private boolean isActive_;
+    private volatile AudioRecord audioRecord_;
+    private volatile boolean isActive_;
 
     public AudioInput(){
         settings_ = Settings.instance();
@@ -74,7 +74,8 @@ public class AudioInput extends it.smg.libs.aasdk.projection.AudioInput {
     @Keep
     @Override
     public int read(ByteBuffer buffer) {
-        if (audioRecord_ == null || !isActive_) {
+        final AudioRecord rec = audioRecord_;
+        if (rec == null || !isActive_) {
             return 0;
         }
 
@@ -83,7 +84,7 @@ public class AudioInput extends it.smg.libs.aasdk.projection.AudioInput {
             return 0;
         }
 
-        return audioRecord_.read(buffer, bytesToRead);
+        return rec.read(buffer, bytesToRead);
     }
 
     @Keep

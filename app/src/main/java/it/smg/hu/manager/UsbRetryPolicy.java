@@ -5,6 +5,14 @@ final class UsbRetryPolicy {
     static final int NEGOTIATION_ATTEMPTS = 3;
     static final int REENUMERATION_ATTEMPTS = 9;
 
+    /**
+     * Delays (from finishSession(), not cumulative) for post-session rescans
+     * after reset-driven USB teardown. Stretches recovery to 15s for slower
+     * wireless dongles / head-unit re-enumeration while remaining bounded;
+     * pending callbacks are cancelled as soon as a device reattaches.
+     */
+    static final long[] FINISH_SESSION_RESCAN_DELAYS_MS = {750L, 1600L, 3200L, 6000L, 10000L, 15000L};
+
     private UsbRetryPolicy() {}
 
     static long negotiationDelayMs(int failedAttempt) {

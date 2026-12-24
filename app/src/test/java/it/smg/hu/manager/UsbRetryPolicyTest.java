@@ -26,4 +26,16 @@ public class UsbRetryPolicyTest {
         }
         assertTrue(totalDelay < 12000L);
     }
+
+    @Test
+    public void postSessionRescanWindowIsMonotonicAndBoundedToFifteenSeconds() {
+        long[] delays = UsbRetryPolicy.FINISH_SESSION_RESCAN_DELAYS_MS;
+        assertTrue(delays.length >= 4);
+        long previous = 0L;
+        for (long delay : delays) {
+            assertTrue(delay > previous);
+            previous = delay;
+        }
+        assertEquals(15000L, delays[delays.length - 1]);
+    }
 }

@@ -1,3 +1,4 @@
+#include <Log.h>
 #include <messenger/Timestamp.hpp>
 #include "it_smg_libs_aasdk_projection_AudioInput.h"
 
@@ -91,39 +92,31 @@ uint32_t JAudioInput::getBufferSize() {
 void JAudioInput::read(projection::IAudioInput::ReadPromise::Pointer promise) {
     JNIEnv* env = getJniEnv();
 
-    jclass byteBufferClass = env->FindClass("java/nio/ByteBuffer");
-    jmethodID orderID = env->GetMethodID(byteBufferClass, "order", "(Ljava/nio/ByteOrder;)Ljava/nio/ByteBuffer;");
-
-    jclass byteOrderClass = env->FindClass("java/nio/ByteOrder");
-    jmethodID nativeOrderID = env->GetStaticMethodID(byteOrderClass, "nativeOrder", "()Ljava/nio/ByteOrder;");
-
-    jobject nativeByteOrderObj = env->CallStaticObjectMethod(byteOrderClass, nativeOrderID);
-
+    // AudioRecord writes raw PCM bytes directly into native memory; no per-packet
+    // ByteBuffer.order(ByteOrder.nativeOrder()) JNI lookups are required.
     aasdk::common::Data data(bufferSize_);
-    aasdk::common::DataBuffer buffer(data);
+    jobject byteBuffer = env->NewDirectByteBuffer(data.data(), data.size());
+    if (byteBuffer == nullptr) {
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+        }
+        promise->reject();
+        return;
+    }
 
-    jobject byteBuffer = env->NewDirectByteBuffer(buffer.data, buffer.size);
-
-    jobject me = env->CallObjectMethod(byteBuffer, orderID, nativeByteOrderObj);
-    env->DeleteLocalRef(me);
-    me = nullptr;
-
-    jint read = env->CallIntMethod(androidClass_, readMethodId_, byteBuffer);
-
+    const jint read = env->CallIntMethod(androidClass_, readMethodId_, byteBuffer);
     env->DeleteLocalRef(byteBuffer);
-    byteBuffer = nullptr;
 
-    env->DeleteLocalRef(nativeByteOrderObj);
-    nativeByteOrderObj = nullptr;
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        Log_e("Microphone read threw exception");
+        promise->reject();
+        return;
+    }
 
-    env->DeleteLocalRef(byteBufferClass);
-    byteBufferClass = nullptr;
-
-    env->DeleteLocalRef(byteOrderClass);
-    byteOrderClass = nullptr;
-
-    if (read >= 0){
-        promise->resolve(data);
+    if (read > 0 && static_cast<size_t>(read) <= data.size()) {
+        data.resize(static_cast<size_t>(read));
+        promise->resolve(std::move(data));
     } else {
         promise->reject();
     }

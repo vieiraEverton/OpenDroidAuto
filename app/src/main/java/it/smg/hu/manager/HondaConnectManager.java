@@ -7,7 +7,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.media.AudioManager;
-import android.media.AudioTrack;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -294,7 +293,7 @@ public class HondaConnectManager {
             }
         }
 
-        return AudioTrack.MODE_STREAM;
+        return AudioManager.STREAM_MUSIC;
     }
 
     public void adjustPermission(){

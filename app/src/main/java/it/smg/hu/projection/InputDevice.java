@@ -253,9 +253,11 @@ public class InputDevice extends it.smg.libs.aasdk.projection.InputDevice implem
     public boolean onKey(View v, int keyCode, KeyEvent event) {
         if (supportedButtonCodes_ != null && supportedButtonCodes_.containsKey(keyCode)) {
             int button = supportedButtonCodes_.get(keyCode);
-            if (Log.isVerbose()) Log.v(TAG, "found supported button " + button + "/" + keyCode);
+            if (Log.isInfo() && event.getAction() == KeyEvent.ACTION_DOWN) {
+                Log.i(TAG, "onKey -> keyCode=" + keyCode + ", button=" + button + ", repeat=" + event.getRepeatCount());
+            }
             if (Log.isDebug()) {
-                new Handler(Looper.getMainLooper()).post(() -> {
+                MAIN_HANDLER.post(() -> {
                     Toast.makeText(context_, "event key: " + keyCode + " action: " + event.getAction() + " -> button: " + button, Toast.LENGTH_SHORT).show();
                 });
             }

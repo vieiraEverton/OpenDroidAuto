@@ -46,8 +46,6 @@ public class USBManager {
 
     private static final String TAG = "USBManager";
     private static final long RESET_REENUMERATION_COOLDOWN_MS = 1500L;
-    private static final long POST_SESSION_RESCAN_FIRST_MS = 1600L;
-    private static final long POST_SESSION_RESCAN_SECOND_MS = 3200L;
 
     private final Context ctx_;
     private final UsbManager usbManager_;
@@ -174,10 +172,23 @@ public class USBManager {
             }
         }
         if (device == null) {
+            if (Log.isInfo()) Log.i(TAG, "onUsbPermissionResult: device missing from broadcast extras, granted=" + granted);
             ConnectionManager.instance().failed(ctx_.getString(R.string.connection_usb_permission_device_error));
             return;
         }
         if (!granted) {
+            // Legacy Honda/Fujitsu Ten ROMs can deliver granted=false in the broadcast
+            // even after the user approved the permission dialog. Check the OS live
+            // grant table before treating it as a real denial.
+            boolean actuallyHasPermission = usbManager_.hasPermission(device);
+            if (Log.isInfo()) {
+                Log.i(TAG, "onUsbPermissionResult: granted=false for device " + device.getDeviceId()
+                        + ", hasPermission()=" + actuallyHasPermission);
+            }
+            if (actuallyHasPermission) {
+                handleUsbAttached(device);
+                return;
+            }
             ConnectionManager.instance().failed(ctx_.getString(R.string.connection_usb_permission_denied));
             return;
         }
@@ -480,8 +491,9 @@ public class USBManager {
             }
         }
         mainHandler_.removeCallbacks(postSessionRescanRunnable_);
-        mainHandler_.postDelayed(postSessionRescanRunnable_, POST_SESSION_RESCAN_FIRST_MS);
-        mainHandler_.postDelayed(postSessionRescanRunnable_, POST_SESSION_RESCAN_SECOND_MS);
+        for (long delayMs : UsbRetryPolicy.FINISH_SESSION_RESCAN_DELAYS_MS) {
+            mainHandler_.postDelayed(postSessionRescanRunnable_, delayMs);
+        }
     }
 
     public synchronized boolean recoverConnection() {
