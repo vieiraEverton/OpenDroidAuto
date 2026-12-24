@@ -60,6 +60,7 @@ private:
     struct OutputBufferInfo {
         android::IOMX::buffer_id bufferId = nullptr;
         android::sp<android::GraphicBuffer> graphicBuffer;
+        ANativeWindowBuffer* nativeBuffer = nullptr;
         BufferStatus status = OWNED_BY_US;
     };
 
@@ -155,6 +156,7 @@ private:
 
     std::atomic<bool> running_{false};
     std::atomic<bool> quitRequested_{false};
+    std::atomic<bool> reconfiguringOutput_{false};
     bool fatalError_ = false;
 
     // Diagnostic counters (printed once in INFO summary on shutdown).

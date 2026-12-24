@@ -20,11 +20,11 @@ using namespace android;
 
 namespace {
 
-constexpr std::size_t kMaxQueuedPackets = 8;
-constexpr int64_t kMaxQueuedDurationUs = 250000;
+constexpr std::size_t kMaxQueuedPackets = 24;
+constexpr int64_t kMaxQueuedDurationUs = 500000;
 constexpr std::size_t kMaxSyncWaitPackets = 8;
 constexpr auto kMaxSyncWait = std::chrono::milliseconds(250);
-constexpr std::size_t kMaxRecycledPackets = 8;
+constexpr std::size_t kMaxRecycledPackets = 16;
 constexpr int kStateChangeTimeoutMs = 1500;
 
 template <typename T>
@@ -188,7 +188,8 @@ void AsyncOMXDecoder::queueFrame(const uint8_t* data, std::size_t size, int64_t 
         durationExceeded = (timestampUs - inputQueue_.front().timestampUs) > kMaxQueuedDurationUs;
     }
 
-    if (!waitingForSync_ &&
+    const bool reconfiguring = reconfiguringOutput_.load(std::memory_order_acquire);
+    if (!reconfiguring && !waitingForSync_ &&
         (inputQueue_.size() >= kMaxQueuedPackets || durationExceeded)) {
         // Drop stale non-config frames to bound latency, preserving any codec-config packet.
         std::deque<InputPacket> preserved;
@@ -375,8 +376,8 @@ status_t AsyncOMXDecoder::setupOnWorker(int width, int height, int fps) {
             componentName_ = candidate;
             break;
         }
-        if (Log::isWarn()) {
-            Log_w("AsyncOMXDecoder allocateNode(%s) failed: %d", candidate, err);
+        if (Log::isDebug()) {
+            Log_d("AsyncOMXDecoder allocateNode(%s) unavailable: %d", candidate, err);
         }
     }
 
@@ -738,6 +739,7 @@ status_t AsyncOMXDecoder::allocateOutputBuffersFromNativeWindow() {
         OutputBufferInfo info;
         info.bufferId = bufId;
         info.graphicBuffer = graphicBuffer;
+        info.nativeBuffer = buf;
         info.status = OWNED_BY_US;
         outputBuffers_.push_back(std::move(info));
     }
@@ -914,6 +916,7 @@ void AsyncOMXDecoder::handleFillBufferDone(const omx_message& msg) {
         omx_->freeBuffer(node_, kPortIndexOutput, info->bufferId);
         info->bufferId = nullptr;
         info->graphicBuffer.clear();
+        info->nativeBuffer = nullptr;
         return;
     }
 
@@ -977,6 +980,7 @@ void AsyncOMXDecoder::beginOutputPortReconfig() {
               portReconfigs_);
     }
     outputPortState_ = PORT_DISABLING;
+    reconfiguringOutput_.store(true, std::memory_order_release);
     status_t err = omx_->sendCommand(node_, OMX_CommandPortDisable, kPortIndexOutput);
     if (err != OK) {
         Log_e("AsyncOMXDecoder sendCommand(PortDisable) failed: %d", err);
@@ -999,6 +1003,7 @@ void AsyncOMXDecoder::freeOutputBuffersNotOwnedByComponent() {
         omx_->freeBuffer(node_, kPortIndexOutput, info.bufferId);
         info.bufferId = nullptr;
         info.graphicBuffer.clear();
+        info.nativeBuffer = nullptr;
     }
 }
 
@@ -1024,6 +1029,7 @@ void AsyncOMXDecoder::completeOutputPortDisable() {
 
 void AsyncOMXDecoder::completeOutputPortEnable() {
     outputPortState_ = PORT_ENABLED;
+    reconfiguringOutput_.store(false, std::memory_order_release);
     applyOutputCrop();
     submitAvailableOutputBuffers();
     if (Log::isInfo()) {
@@ -1110,6 +1116,7 @@ void AsyncOMXDecoder::freeAllOutputBuffers() {
             info.bufferId = nullptr;
         }
         info.graphicBuffer.clear();
+        info.nativeBuffer = nullptr;
     }
     outputBuffers_.clear();
 }
@@ -1212,9 +1219,15 @@ AsyncOMXDecoder::OutputBufferInfo* AsyncOMXDecoder::findOutputBuffer(IOMX::buffe
 
 AsyncOMXDecoder::OutputBufferInfo* AsyncOMXDecoder::findOutputBufferByNative(
         ANativeWindowBuffer* nativeBuf) {
+    if (nativeBuf == nullptr) {
+        return nullptr;
+    }
+    // Match by gralloc handle (identical to Honda ICS ACodec::dequeueBufferFromNativeWindow)
+    // as well as original ANativeWindowBuffer*, because GraphicBuffer(buf, false) wraps
+    // the native buffer in a distinct heap object whose getNativeBuffer() != buf.
     for (auto& info : outputBuffers_) {
         if (info.graphicBuffer.get() != nullptr &&
-            info.graphicBuffer->getNativeBuffer() == nativeBuf) {
+            (info.nativeBuffer == nativeBuf || info.graphicBuffer->handle == nativeBuf->handle)) {
             return &info;
         }
     }
